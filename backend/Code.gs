@@ -346,6 +346,31 @@ function doGet() {
   return json_({ ok: true, data: { service: 'store-anomaly', time: new Date().toISOString() } });
 }
 
+// ===== 防重複送出 =====
+function submitCid_(v) { return String(v || '').replace(/[^\w-]/g, '').slice(0, 64); }
+function md5_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(s), Utilities.Charset.UTF_8)
+    .map(b => ((b + 256) % 256).toString(16).padStart(2, '0')).join('');
+}
+function rememberSubmit_(cache, cid, dupKey, val) {
+  const v = JSON.stringify(val);
+  try { if (cid) cache.put('idem_' + cid, v, 21600); } catch (e) {}   // 同一次送出：6 小時內重送都認得
+  try { cache.put(dupKey, v, 600); } catch (e) {}                      // 內容完全相同：10 分鐘內視為重複
+}
+function priorSubmit_(cache, cid, dupKey) {
+  let v = null;
+  try { v = JSON.parse((cid && cache.get('idem_' + cid)) || cache.get(dupKey) || 'null'); } catch (e) { v = null; }
+  if (!v || !v.case) return null;
+  return Object.assign({}, v.case, { mail: v.mail || null, line: v.line || null, duplicate: true, pending: !v.done });
+}
+// 門市端送出後連線中斷時，用 cid 查「這一筆到底有沒有成立」
+function submitStatus_(body) {
+  const cid = submitCid_(body.cid);
+  let v = null;
+  try { v = JSON.parse((cid && CacheService.getScriptCache().get('idem_' + cid)) || 'null'); } catch (e) { v = null; }
+  if (!v || !v.case) return { found: false };
+  return Object.assign({ found: true }, v.case, { mail: v.mail || null, line: v.line || null, pending: !v.done });
+}
 function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
@@ -360,6 +385,7 @@ function doPost(e) {
     switch (body.action) {
       case 'list':         return json_({ ok: true, data: listCases_() });
       case 'create':       return json_({ ok: true, data: createCase_(body) });
+      case 'submitStatus': return json_({ ok: true, data: submitStatus_(body) });
       case 'update':       return json_({ ok: true, data: updateCase_(body) });
       case 'delete':       return json_({ ok: true, data: deleteCase_(body) });        // 刪除案件
       case 'pushTest':     return json_({ ok: true, data: pushTest_(body) });
@@ -562,11 +588,18 @@ function createCase_(body) {
   // 同門市 10 秒內僅能送一筆，避免重複點送/洗版
   const cache = CacheService.getScriptCache();
   const rlKey = 'rl_' + store;
+  // 防重複：同一次送出（cid）或 10 分鐘內內容完全相同 → 直接回傳已成立的那一筆，不再新增
+  const cid = submitCid_(body.cid);
+  const dupKey = 'dup_' + md5_([c.store, c.date, c.name, c.mat, c.qty, c.cls, c.desc].join('|'));
+  const prior = priorSubmit_(cache, cid, dupKey);
+  if (prior) return prior;
   if (store && cache.get(rlKey)) throw new Error('送太快了，請 10 秒後再送出');
 
   const lock = LockService.getScriptLock();
   lock.waitLock(20000); // 序列化，避免跨門市同時送出時案號重複
   try {
+    const prior2 = priorSubmit_(cache, cid, dupKey);   // 等鎖期間，前一次送出可能剛完成
+    if (prior2) return prior2;
     const sh = getSheet_();
     const uploaded = uploadMedia_(body.media);
     const caseNo = genCaseNo_(sh, c.store, c.date);
@@ -580,10 +613,20 @@ function createCase_(body) {
     };
     sh.appendRow(HEADERS.map(h => (obj[h] !== undefined ? obj[h] : '')));
     if (store) cache.put(rlKey, '1', 10);   // 成功後設 10 秒冷卻
-    pushLine_(obj, uploaded, lineCfg_());   // 用後端儲存的 LINE 設定，任何門市裝置送出都會通知
+    const saved = rowToObj_(HEADERS.map(h => obj[h]));
+    rememberSubmit_(cache, cid, dupKey, { case: saved });   // 案件已成立 → 先記下來，之後任何重送都回傳這一筆
+    // 以下通知失敗都不影響「案件已成立」：一律回傳成功，並把通知結果帶回前端
+    let line = { ok: false, reason: '' };
+    try {
+      const pr = pushLine_(obj, uploaded, lineCfg_());   // 用後端儲存的 LINE 設定，任何門市裝置送出都會通知
+      const rs = (pr && pr.results) || [];
+      line.ok = rs.length > 0 && rs.every(r => r.code === 200);
+      if (!line.ok) line.reason = rs.length ? 'LINE 回應 ' + rs.map(r => r.code).join(',') : '未設定 LINE 通知';
+    } catch (e) { line.reason = String(e && e.message || e); }
     // 新案 → 受理信寄門市（副本督導）；結果回傳給前端顯示「信寄到哪裡」
     const mail = statusMail_(obj, '');
-    return Object.assign(rowToObj_(HEADERS.map(h => obj[h])), { mail: mail });
+    rememberSubmit_(cache, cid, dupKey, { case: saved, mail: mail, line: line, done: true });
+    return Object.assign({}, saved, { mail: mail, line: line });
   } finally {
     lock.releaseLock();
   }
