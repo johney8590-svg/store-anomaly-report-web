@@ -666,11 +666,20 @@ function updateCase_(body) {
       // 處理方式有變更（例：廠商原說換貨，後來沒貨改折讓）→ 也要通知門市與督導
       const oldMethod = String(old.method || '').trim(), newMethod = String(now.method || '').trim();
       const methodChanged = body.method !== undefined && newMethod && newMethod !== oldMethod;
-      const mOpt = methodChanged ? { methodFrom: oldMethod } : null;
+      // 本次儲存實際改動了哪些欄位 → 信件最上方「本次更新」框＋明細表黃底粗體
+      const LBL = { name: '品名', qty: '異常數量', handle: '異常品處理', method: '處理方式', result: '處理結果' };
+      const chgList = [];
+      if (now.status !== old.status) chgList.push(['狀態', statusName_(old.status) + ' → ' + statusName_(now.status)]);
+      ['handle', 'method', 'result', 'name', 'qty'].forEach(f => {
+        const a = String(old[f] || '').trim(), b = String(now[f] || '').trim();
+        if (body[f] !== undefined && a !== b) chgList.push([LBL[f], f === 'result' ? (b || '（已清除）') : ((a || '（未填）') + ' → ' + (b || '（已清除）'))]);
+      });
+      const mOpt = { changes: chgList };
+      if (methodChanged) mOpt.methodFrom = oldMethod;
       if (methodChanged && !(body.status !== undefined && body.status !== old.status)) {
         // 狀態沒變、只有處理方式變 → 單獨寄一封「處理方式變更」通知
         const mail = statusMail_(now, now.status, Object.assign({ tag: '處理方式變更',
-          lead: '貴門市回報的物料異常案件，處理方式' + (oldMethod ? '已由「' + oldMethod + '」變更為「' + newMethod + '」：' : '已確定為「' + newMethod + '」：') }, mOpt));
+          lead: '貴門市回報的物料異常案件，處理方式' + (oldMethod ? '已由「' + oldMethod + '」變更為「' + newMethod + '」' : '已確定為「' + newMethod + '」') + '，請看下方黃色標示的「本次更新」：' }, mOpt));
         mail.kind = 'method';
         addHistory_(sh, row, old.history, '處理方式 ' + (oldMethod || '（未填）') + ' → ' + newMethod, mail.note);
         return Object.assign(rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]), { mail: mail });
@@ -949,7 +958,19 @@ function sendSuppMail_(c, supp, isRemind) {
 // ===== 狀態變更通知信（門市＋督導）=====
 // 收件：門店資料表「門市Email」；副本：該門市負責督導。門市信箱查不到時只寄督導。
 // 內容只放門市可看的欄位（狀態、異常品處理、處理方式、處理結果），不含管理端連結。
-// opt：{ lead: 自訂開場句, tag: 自訂主旨標籤 }（例如門市補件完成的確認信）
+// ===== 信件「本次更新」標示：置頂黃底框＋粗體；明細表中有變動的列也用黃底粗體 =====
+function updBoxHtml_(chg) {
+  if (!chg || !chg.length) return '';
+  let h = '<div style="background:#FFF4CC;border-left:5px solid #E0A100;padding:10px 14px;margin:12px 0;border-radius:4px">';
+  h += '<div style="font-weight:700;color:#8A5A00;margin-bottom:4px">★ 本次更新</div>';
+  chg.forEach(r => { h += '<div style="font-size:15px"><b>' + esc_(r[0]) + '：</b><b style="color:#B21F2D">' + esc_(r[1]) + '</b></div>'; });
+  return h + '</div>';
+}
+function updBoxText_(chg) {
+  if (!chg || !chg.length) return '';
+  return '★★ 本次更新 ★★\n' + chg.map(r => '▶ 【' + r[0] + '】' + r[1]).join('\n') + '\n\n';
+}
+// opt：{ lead: 自訂開場句, tag: 自訂主旨標籤, changes: [[欄位, 變更內容]] 本次更新清單 }
 function sendStatusMail_(c, oldStatus, opt0) {
   opt0 = opt0 || {};
   const store = storeEmail_(c.store);
@@ -964,14 +985,19 @@ function sendStatusMail_(c, oldStatus, opt0) {
                 ['狀態', (isNew || from === cur) ? cur : from + ' → ' + cur], ['異常品處理', c.handle || '-'],
                 ['處理方式', (opt0.methodFrom ? opt0.methodFrom + ' → ' : '') + (c.method || '-')], ['處理結果', c.result || '-']];
   let h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c">';
-  h += '<p>' + esc_(c.store) + ' 夥伴您好：</p><p>' + esc_(lead) + '</p>';
+  const chg = opt0.changes || [];
+  const hot = {}; chg.forEach(r => { hot[r[0]] = 1; });   // 有變動的欄位 → 明細表該列黃底粗體
+  h += '<p>' + esc_(c.store) + ' 夥伴您好：</p><p>' + esc_(lead) + '</p>' + updBoxHtml_(chg);
   h += '<table style="border-collapse:collapse">';
-  rows.forEach(r => { h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc_(r[0]) + '</td><td style="padding:2px 0">' + esc_(r[1]) + '</td></tr>'; });
+  rows.forEach(r => {
+    const on = hot[r[0]];
+    h += '<tr' + (on ? ' style="background:#FFF4CC"' : '') + '><td style="padding:2px 12px 2px ' + (on ? '6px' : '0') + ';color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc_(r[0]) + '</td><td style="padding:2px ' + (on ? '6px' : '0') + ' 2px 0' + (on ? ';font-weight:700' : '') + '">' + esc_(r[1]) + '</td></tr>';
+  });
   const link = mineLink_(c);   // 門市端「我的案件」頁（不是管理後台）
   h += '</table><p style="margin-top:18px"><a href="' + link + '" style="display:inline-block;background:#2c6e49;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:700">查看案件進度（我的案件）</a></p>';
   h += '<p style="font-size:12px;color:#888">按鈕無法點擊時，請複製此網址到瀏覽器開啟：<br>' + esc_(link) + '</p>';
   h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市物料異常回報系統自動發送，請勿直接回覆）</p></div>';
-  const text = c.store + ' 夥伴您好：\n\n' + lead + '\n\n' +
+  const text = c.store + ' 夥伴您好：\n\n' + lead + '\n\n' + updBoxText_(chg) +
     rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n查看案件進度（我的案件）：' + link;
   const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
   if (store && supMail && supMail.toLowerCase() !== store.toLowerCase()) opt.cc = supMail;
@@ -1021,7 +1047,7 @@ function cancelSupp_(body) {
   setField_(sh, f.row, 'supp', JSON.stringify(supp));
   setField_(sh, f.row, 'status', back);
   const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
-  const mail = statusMail_(after, 'supp');
+  const mail = statusMail_(after, 'supp', { changes: [['狀態', '待補件 → ' + statusName_(back) + '（總部已取消補件要求，不需要再補件）']] });
   addHistory_(sh, f.row, c.history, '取消補件要求', mail.note);
   return { caseNo: c.caseNo, status: back, mail: mail, case: rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]) };
 }
@@ -1087,7 +1113,8 @@ function suppSubmit_(body) {
       '\n補件內容：' + (changed.join('；') || '-') + '\n狀態：待補件 → ' + statusName_(SUPP.AFTER_STATUS) + '\n連結：' + CONFIG.LINE_LINK;
     try { pushText_(text); } catch (e) {}
     const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
-    const mail = statusMail_(after, 'supp', { tag: '已收到補件', lead: '已收到貴門市的補件資料（' + (changed.join('；') || '-') + '），總部將繼續處理：' });
+    const mail = statusMail_(after, 'supp', { tag: '已收到補件', lead: '已收到貴門市的補件資料，總部將繼續處理：',
+      changes: [['門市補件內容', changed.join('；') || '-'], ['狀態', '待補件 → ' + statusName_(SUPP.AFTER_STATUS)]] });
     return { ok: true, caseNo: c.caseNo, status: SUPP.AFTER_STATUS, mail: mail };
   } finally { lock.releaseLock(); }
 }
