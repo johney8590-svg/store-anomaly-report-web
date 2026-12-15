@@ -663,10 +663,23 @@ function updateCase_(body) {
         if (body[f] !== undefined) sh.getRange(row, HEADERS.indexOf(f) + 1).setValue(body[f]);
       });
       const now = rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]);
+      // 處理方式有變更（例：廠商原說換貨，後來沒貨改折讓）→ 也要通知門市與督導
+      const oldMethod = String(old.method || '').trim(), newMethod = String(now.method || '').trim();
+      const methodChanged = body.method !== undefined && newMethod && newMethod !== oldMethod;
+      const mOpt = methodChanged ? { methodFrom: oldMethod } : null;
+      if (methodChanged && !(body.status !== undefined && body.status !== old.status)) {
+        // 狀態沒變、只有處理方式變 → 單獨寄一封「處理方式變更」通知
+        const mail = statusMail_(now, now.status, Object.assign({ tag: '處理方式變更',
+          lead: '貴門市回報的物料異常案件，處理方式' + (oldMethod ? '已由「' + oldMethod + '」變更為「' + newMethod + '」：' : '已確定為「' + newMethod + '」：') }, mOpt));
+        mail.kind = 'method';
+        addHistory_(sh, row, old.history, '處理方式 ' + (oldMethod || '（未填）') + ' → ' + newMethod, mail.note);
+        return Object.assign(rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]), { mail: mail });
+      }
       if (body.status !== undefined && body.status !== old.status) {
         // 狀態變更 → Email 通知門市（副本督導）；寄信結果寫進處理歷程，寄信失敗不影響儲存
-        const mail = statusMail_(now, old.status, suppAuto ? { lead: '貴門市回報的物料異常案件，總部已開始處理，狀態更新為「' + statusName_(body.status) + '」，不需要再補件：' } : null);
-        addHistory_(sh, row, old.history, '狀態 ' + statusName_(old.status) + ' → ' + statusName_(body.status), (suppAuto ? '已填處理欄位，補件要求自動取消｜' : '') + mail.note);
+        const mail = statusMail_(now, old.status, Object.assign({}, mOpt, suppAuto ? { lead: '貴門市回報的物料異常案件，總部已開始處理，狀態更新為「' + statusName_(body.status) + '」，不需要再補件：' } : null));
+        addHistory_(sh, row, old.history, '狀態 ' + statusName_(old.status) + ' → ' + statusName_(body.status),
+          (suppAuto ? '已填處理欄位，補件要求自動取消｜' : '') + (methodChanged && oldMethod ? '處理方式 ' + oldMethod + ' → ' + newMethod + '｜' : '') + mail.note);
         return Object.assign(rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]), { mail: mail });
       }
       return now;
@@ -948,7 +961,8 @@ function sendStatusMail_(c, oldStatus, opt0) {
   const lead = opt0.lead || (isNew ? '已收到貴門市回報的物料異常案件，總部將儘速處理：' : '貴門市回報的物料異常案件，狀態已更新為「' + cur + '」：');
   const subject = '【物料異常｜' + (opt0.tag || (isNew ? '已受理' : cur)) + '】' + c.store + '｜' + c.name + '（' + c.caseNo + '）';
   const rows = [['案件編號', c.caseNo], ['門市', c.store], ['品名', c.name], ['異常日期', c.date], ['異常數量', c.qty],
-                ['狀態', isNew ? cur : from + ' → ' + cur], ['異常品處理', c.handle || '-'], ['處理方式', c.method || '-'], ['處理結果', c.result || '-']];
+                ['狀態', (isNew || from === cur) ? cur : from + ' → ' + cur], ['異常品處理', c.handle || '-'],
+                ['處理方式', (opt0.methodFrom ? opt0.methodFrom + ' → ' : '') + (c.method || '-')], ['處理結果', c.result || '-']];
   let h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c">';
   h += '<p>' + esc_(c.store) + ' 夥伴您好：</p><p>' + esc_(lead) + '</p>';
   h += '<table style="border-collapse:collapse">';

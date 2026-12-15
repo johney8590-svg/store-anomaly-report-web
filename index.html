@@ -1013,7 +1013,8 @@ async function saveCase(idx){
   }
   if(!save()){NX.close();toast("⚠ 儲存失敗：本機空間已滿");return;}
   refreshAll();closeModal();
-  if(upMail) NX.done({title:"已儲存，狀態改為「"+statusText(c.status)+"」",sub:"案號 "+c.caseNo,rows:mailRows(upMail,"狀態通知信"),foot:"寄信結果也會記在案件的處理歷程。"});
+  if(upMail) NX.done({title:upMail.kind==="method"?"已儲存，處理方式改為「"+c.method+"」":"已儲存，狀態改為「"+statusText(c.status)+"」",sub:"案號 "+c.caseNo,
+    rows:mailRows(upMail,upMail.kind==="method"?"處理方式變更通知信":"狀態通知信"),foot:"寄信結果也會記在案件的處理歷程。"});
   else{ NX.close(); toast("已更新　"+c.caseNo); }
 }
 /* 刪除案件（管理）：確認後刪雲端＋本機，立即更新清單 */
@@ -1269,7 +1270,7 @@ batchApply.addEventListener("click",async()=>{
   refreshAll();
   const bRows=[{ok:1,title:"已更新 "+ok+" 件"}];
   if(fail.length)bRows.push({ok:0,title:"更新失敗 "+fail.length+" 件",sub:fail.join("、")+"\n仍保持勾選，可再按一次重試。"});
-  if(mailOk)bRows.push({ok:1,title:"已寄出 "+mailOk+" 封狀態通知信",sub:"收件人為各門市，副本督導；信箱見各案件的處理歷程。"});
+  if(mailOk)bRows.push({ok:1,title:"已寄出 "+mailOk+" 封通知信（狀態或處理方式變更）",sub:"收件人為各門市，副本督導；信箱見各案件的處理歷程。"});
   if(mailFail.length)bRows.push({ok:0,title:mailFail.length+" 件沒有寄出通知信",sub:mailFail.join("、")});
   NX.done({bad:!ok,title:"批次更新完成",rows:bRows});
 });
