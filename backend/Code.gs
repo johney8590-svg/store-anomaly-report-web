@@ -607,10 +607,14 @@ function updateCase_(body) {
       editable.forEach(f => {
         if (body[f] !== undefined) sh.getRange(row, HEADERS.indexOf(f) + 1).setValue(body[f]);
       });
+      const now = rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]);
       if (body.status !== undefined && body.status !== old.status) {
-        addHistory_(sh, row, old.history, '狀態 ' + statusName_(old.status) + ' → ' + statusName_(body.status), '');
+        // 狀態變更 → Email 通知門市（副本督導）；寄信結果寫進處理歷程，寄信失敗不影響儲存
+        const note = statusMailNote_(now, old.status);
+        addHistory_(sh, row, old.history, '狀態 ' + statusName_(old.status) + ' → ' + statusName_(body.status), note);
+        return rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]);
       }
-      return rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]);
+      return now;
     }
   }
   throw new Error('找不到案件：' + body.caseNo);
@@ -858,6 +862,39 @@ function sendSuppMail_(c, supp, isRemind) {
   MailApp.sendEmail(opt);
   return { emailed: true, to: to, cc: opt.cc || '', sup: sup, ccReason: ccReason };
 }
+// ===== 狀態變更通知信（門市＋督導）=====
+// 收件：門店資料表「門市Email」；副本：該門市負責督導。門市信箱查不到時只寄督導。
+// 內容只放門市可看的欄位（狀態、異常品處理、處理方式、處理結果），不含管理端連結。
+function sendStatusMail_(c, oldStatus) {
+  const store = storeEmail_(c.store);
+  const sup = supOf_(c.store), supMail = supEmailOf_(sup);
+  const to = store || supMail;
+  if (!to) return { emailed: false, reason: '門市與督導都查不到 Email' };
+  const from = statusName_(oldStatus), cur = statusName_(c.status);
+  const subject = '【物料異常｜' + cur + '】' + c.store + '｜' + c.name + '（' + c.caseNo + '）';
+  const rows = [['案件編號', c.caseNo], ['門市', c.store], ['品名', c.name], ['異常日期', c.date], ['異常數量', c.qty],
+                ['狀態', from + ' → ' + cur], ['異常品處理', c.handle || '-'], ['處理方式', c.method || '-'], ['處理結果', c.result || '-']];
+  let h = '<div style="font-family:sans-serif;font-size:14px;line-height:1.7;color:#2c2c2c">';
+  h += '<p>' + esc_(c.store) + ' 夥伴您好：</p><p>貴門市回報的物料異常案件，狀態已更新為<b>「' + esc_(cur) + '」</b>：</p>';
+  h += '<table style="border-collapse:collapse">';
+  rows.forEach(r => { h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc_(r[0]) + '</td><td style="padding:2px 0">' + esc_(r[1]) + '</td></tr>'; });
+  h += '</table><p style="margin-top:14px">可至系統「案件清單」查看完整進度：<br>' + esc_(siteUrl_()) + '</p>';
+  h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市物料異常回報系統自動發送，請勿直接回覆）</p></div>';
+  const text = c.store + ' 夥伴您好：\n\n貴門市回報的物料異常案件，狀態已更新為「' + cur + '」：\n\n' +
+    rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n查看進度：' + siteUrl_();
+  const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
+  if (store && supMail && supMail.toLowerCase() !== store.toLowerCase()) opt.cc = supMail;
+  MailApp.sendEmail(opt);
+  return { emailed: true, to: to, cc: opt.cc || '', storeMissing: !store, supMissing: !supMail };
+}
+function statusMailNote_(c, oldStatus) {
+  try {
+    const r = sendStatusMail_(c, oldStatus);
+    if (!r.emailed) return '未寄出通知信：' + r.reason;
+    return '已 Email 通知：' + r.to + (r.cc ? '（副本 ' + r.cc + '）' : '') +
+      (r.storeMissing ? '｜門店資料表查無門市Email，僅寄督導' : '') + (r.supMissing ? '｜督導未設定 Email' : '');
+  } catch (e) { return '通知信寄送失敗：' + String(e && e.message || e); }
+}
 function fmtTw_(iso) { try { return Utilities.formatDate(new Date(iso), 'Asia/Taipei', 'MM/dd HH:mm'); } catch (e) { return String(iso || ''); } }
 
 // 管理：要求補件
@@ -890,7 +927,8 @@ function cancelSupp_(body) {
   const supp = Object.assign({}, c.supp || {}, { token: '', cancelledAt: new Date().toISOString() });
   setField_(sh, f.row, 'supp', JSON.stringify(supp));
   setField_(sh, f.row, 'status', back);
-  addHistory_(sh, f.row, c.history, '取消補件要求', '');
+  const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
+  addHistory_(sh, f.row, c.history, '取消補件要求', statusMailNote_(after, 'supp'));
   return { caseNo: c.caseNo, status: back, case: rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]) };
 }
 // 給門市看的精簡案件資料（不含處理結果等內部欄位）
