@@ -214,6 +214,7 @@
 
 <nav id="nav" style="display:none">
   <button data-tab="report" class="active">異常回報</button>
+  <button data-tab="mine">我的案件</button>
   <button data-tab="list">案件清單</button>
   <button data-tab="dashboard">儀表板</button>
   <button data-tab="data">資料維護</button>
@@ -300,6 +301,16 @@
   </section>
 
   <!-- ===== 清單 ===== -->
+  <section class="view" id="view-mine">
+    <div class="card">
+      <h2>我的案件</h2>
+      <p class="hint">選擇門市，查看本店回報過的案件與處理進度。</p>
+      <label>選擇門市</label>
+      <select id="m_store"></select>
+      <input id="m_kw" placeholder="搜尋案號或品名" style="margin-top:10px">
+      <div id="m_list" style="margin-top:14px"></div>
+    </div>
+  </section>
   <section class="view" id="view-list">
     <div class="card">
       <h2>案件清單</h2>
@@ -470,6 +481,7 @@ const API_TOKEN = "gkt00TlVXvaARtTtBthQ9MUechEw"; // 必須與 Code.gs 的 API_T
 
 /* ====== 狀態 ====== */
 let role="store";
+var MINE_DATA=[], MINE_WANT={store:"",no:""};   // 我的案件：資料與 Email 連結帶入的門市／案號
 let adminPass="";   // 管理密碼（登入後保存於記憶體，重整需重新登入）
 let media=[]; // {type,url,name}
 let cases = load();
@@ -523,6 +535,9 @@ function buildStoreSelects(){
   const a=f_store.value, b=q_store.value;
   fillStoreSelect(f_store,"— 選擇門市 —");
   fillStoreSelect(q_store,"全部門市");
+  const mS=document.getElementById("m_store"), mv=mS.value||MINE_WANT.store;
+  fillStoreSelect(mS,"— 選擇門市 —");
+  if(mv){ mS.value=mv; if(mS.value&&MINE_WANT.store){MINE_WANT.store="";loadMine();} }
   if(a) f_store.value=a;
   q_store.value=b||"";
 }
@@ -680,7 +695,7 @@ submitBtn.addEventListener("click",async ()=>{
       }
       NX.done({title:(dup&&!errMsg)?"這筆案件先前已成立":"案件已成立",
         sub:"案號 "+saved.caseNo+((dup&&!errMsg)?"\n內容與剛才送出的相同，系統沒有重複建立。":""),
-        rows,foot:"案件已成立，請不要重複送出。\n可到「案件清單」用案號查看進度。"});
+        rows,foot:"案件已成立，請不要重複送出。\n可到「我的案件」用案號查看進度。"});
     }else{
       NX.done({bad:true,title:"送出失敗，案件沒有成立",
         sub:errMsg.indexOf("送太快")>=0?errMsg:"系統目前查不到這筆案件。",
@@ -1367,6 +1382,7 @@ nav.querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{
   document.getElementById("view-"+b.dataset.tab).classList.add("active");
   if(b.dataset.tab==="dashboard")renderDash();
   if(b.dataset.tab==="list")renderList();
+  if(b.dataset.tab==="mine"){ const ms=document.getElementById("m_store"); if(!ms.value&&f_store.value)ms.value=f_store.value; loadMine(); }
   if(b.dataset.tab==="data"){dmFillStores();dmFillProducts();}
 }));
 
@@ -1455,6 +1471,33 @@ dmReloadProducts.addEventListener("click",async ()=>{ await loadProducts(); dmFi
 
 /* ====== 工具 ====== */
 function esc(s){return String(s||"").replace(/</g,"&lt;").replace(/>/g,"&gt;")}
+/* ====== 我的案件（門市查自己門店的案件；資料直接向雲端要，不依賴本機）====== */
+async function loadMine(){
+  const box=document.getElementById("m_list"), store=document.getElementById("m_store").value;
+  if(!store){box.innerHTML='<div class="empty">請先選擇門市</div>';return;}
+  if(!API_URL){box.innerHTML='<div class="empty">尚未連線雲端，無法查詢</div>';return;}
+  box.innerHTML='<div class="empty">載入中…</div>';
+  try{ MINE_DATA=await api("listMine",{store})||[]; drawMine(); }
+  catch(e){ box.innerHTML='<div class="empty">載入失敗：'+esc(e.message)+'</div>'; }
+}
+function drawMine(){
+  const box=document.getElementById("m_list"), kw=document.getElementById("m_kw").value.trim().toLowerCase();
+  if(!document.getElementById("m_store").value)return;
+  if(!MINE_DATA.length){box.innerHTML='<div class="empty">本店尚無案件</div>';return;}
+  const list=kw?MINE_DATA.filter(c=>(String(c.caseNo)+" "+String(c.name)).toLowerCase().indexOf(kw)>=0):MINE_DATA;
+  if(!list.length){box.innerHTML='<div class="empty">找不到符合「'+esc(kw)+'」的案件</div>';return;}
+  const row=(k,v)=>v?'<div style="font-size:13px;margin-top:3px"><span style="color:var(--muted)">'+k+'：</span>'+esc(v)+'</div>':"";
+  box.innerHTML=list.map(c=>'<div style="border:1px solid #e3e3e3;border-radius:10px;padding:12px 14px;margin-bottom:10px;background:#fff">'
+    +'<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><b style="word-break:break-all">'+esc(c.caseNo)+'</b><span class="tag '+esc(c.status)+'" style="flex:none">'+statusText(c.status)+'</span></div>'
+    +row("品名",c.name)+row("異常日期",c.date)+row("數量",c.qty)+row("分類",c.cls)+row("狀況描述",c.desc)
+    +(c.photos?row("附件",c.photos+" 個照片／影片"):"")
+    +'<div style="border-top:1px dashed #ddd;margin-top:8px;padding-top:6px">'
+    +(c.handle||c.method||c.result?row("異常品處理",c.handle)+row("處理方式",c.method)+row("處理結果",c.result):'<div style="font-size:13px;color:var(--muted)">總部尚未填寫處理內容</div>')
+    +(c.suppItems&&c.suppItems.length?'<div style="font-size:13px;margin-top:4px;color:#c0392b">⚠ 總部要求補件：'+esc(c.suppItems.join("、"))+'（請看補件通知信）</div>':"")
+    +'</div></div>').join("");
+}
+document.getElementById("m_store").addEventListener("change",loadMine);
+document.getElementById("m_kw").addEventListener("input",drawMine);
 function statusText(s){return s==="done"?"已處理":s==="doing"?"處理中":s==="supp"?"待補件":"待處理";}
 /* 依處理三欄推算狀態；待補件中的案件除非三欄填完（結案），否則維持待補件 */
 function calcStatus(c){
@@ -1716,6 +1759,15 @@ if(!cases.length){
 if((location.hash||"").toLowerCase()==="#admin"){ adminPass=""; enterAdminMode(); syncFromCloud(); }
 else { enterStoreMode(); }
 loadStores();
+(function(){ // Email「查看案件進度」連結：index.html?tab=mine&store=門市&no=案號 → 直接打開我的案件
+  const q=new URLSearchParams(location.search);
+  if(q.get("tab")!=="mine"||role!=="store")return;
+  MINE_WANT={store:q.get("store")||"",no:q.get("no")||""};
+  document.getElementById("m_kw").value=MINE_WANT.no;
+  gotoTab("mine");
+  const ms=document.getElementById("m_store");
+  if(MINE_WANT.store&&[...ms.options].some(o=>o.value===MINE_WANT.store)){ ms.value=MINE_WANT.store; MINE_WANT.store=""; loadMine(); }
+})();
 (function(){ // Email 補件連結：index.html?supp=案號&t=代碼
   const q=new URLSearchParams(location.search), no=q.get("supp"), t=q.get("t");
   if(no&&t){ if(role!=="store")enterStoreMode(); openSuppForm(no,t); }

@@ -386,6 +386,7 @@ function doPost(e) {
       case 'list':         return json_({ ok: true, data: listCases_() });
       case 'create':       return json_({ ok: true, data: createCase_(body) });
       case 'submitStatus': return json_({ ok: true, data: submitStatus_(body) });
+      case 'listMine':     return json_({ ok: true, data: listMine_(body) });        // 門市：查自己門市的案件
       case 'update':       return json_({ ok: true, data: updateCase_(body) });
       case 'delete':       return json_({ ok: true, data: deleteCase_(body) });        // 刪除案件
       case 'pushTest':     return json_({ ok: true, data: pushTest_(body) });
@@ -819,6 +820,21 @@ function findCase_(sh, caseNo) {
   throw new Error('找不到案件：' + caseNo);
 }
 function setField_(sh, row, f, v) { sh.getRange(row, HEADERS.indexOf(f) + 1).setValue(v); }
+// 門市端「我的案件」深連結：打開就選好門市、帶入案號（門市前台，不含任何管理入口）
+function mineLink_(c) {
+  return siteUrl_() + '?tab=mine&store=' + encodeURIComponent(c.store || '') + '&no=' + encodeURIComponent(c.caseNo || '');
+}
+// 門市端「我的案件」：只回傳該門市的案件，且只給門市可看的欄位（不含處理歷程、附件、補件代碼）
+function listMine_(body) {
+  const store = String(body.store || '').trim();
+  if (!store) return [];
+  const key = normStore_(store);
+  return listCases_().filter(c => c.store === store || normStore_(c.store) === key).slice(0, 300).map(c => ({
+    caseNo: c.caseNo, date: c.date, store: c.store, name: c.name, mat: c.mat, qty: c.qty, cls: c.cls, desc: c.desc,
+    handle: c.handle, method: c.method, result: c.result, status: c.status, createdAt: c.createdAt,
+    photos: (c.media || []).length, suppItems: (c.status === 'supp' && c.supp) ? (c.supp.items || []) : []
+  }));
+}
 function siteUrl_() { return props_().getProperty('SITE_URL') || SUPP.SITE_URL; }
 function suppLink_(c, token) { return siteUrl_() + '?supp=' + encodeURIComponent(c.caseNo) + '&t=' + encodeURIComponent(token); }
 
@@ -925,10 +941,12 @@ function sendStatusMail_(c, oldStatus) {
   h += '<p>' + esc_(c.store) + ' 夥伴您好：</p><p>' + esc_(lead) + '</p>';
   h += '<table style="border-collapse:collapse">';
   rows.forEach(r => { h += '<tr><td style="padding:2px 12px 2px 0;color:#6b6b6b;white-space:nowrap;vertical-align:top">' + esc_(r[0]) + '</td><td style="padding:2px 0">' + esc_(r[1]) + '</td></tr>'; });
-  h += '</table><p style="margin-top:14px">可至系統「案件清單」查看完整進度：<br>' + esc_(siteUrl_()) + '</p>';
+  const link = mineLink_(c);   // 門市端「我的案件」頁（不是管理後台）
+  h += '</table><p style="margin-top:18px"><a href="' + link + '" style="display:inline-block;background:#2c6e49;color:#fff;padding:11px 22px;border-radius:8px;text-decoration:none;font-weight:700">查看案件進度（我的案件）</a></p>';
+  h += '<p style="font-size:12px;color:#888">按鈕無法點擊時，請複製此網址到瀏覽器開啟：<br>' + esc_(link) + '</p>';
   h += '<p style="color:#999;font-size:12px;margin-top:16px">（本信由 UG 門市物料異常回報系統自動發送，請勿直接回覆）</p></div>';
   const text = c.store + ' 夥伴您好：\n\n' + lead + '\n\n' +
-    rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n查看進度：' + siteUrl_();
+    rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n查看案件進度（我的案件）：' + link;
   const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
   if (store && supMail && supMail.toLowerCase() !== store.toLowerCase()) opt.cc = supMail;
   MailApp.sendEmail(opt);
