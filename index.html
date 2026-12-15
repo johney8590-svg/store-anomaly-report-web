@@ -652,9 +652,10 @@ submitBtn.addEventListener("click",async ()=>{
         media:media.map(m=>({name:m.name,type:m.type,data:m.url})),
         line:{token:lc.token||"",to:lc.to||""}
       });
+      const mail=saved.mail; delete saved.mail;
       cases.unshift(saved);save();
       resetForm();refreshAll();
-      toast("已送出　"+saved.caseNo+"（已存雲端並推播 LINE）");
+      toast("已送出　"+saved.caseNo+"（已存雲端並推播 LINE）"+mailMsg(mail),mail?9000:0);
     }catch(e){
       // 後端擋下(送太快/被忽略)→ 直接提示，不暫存本機，避免重複
       if(String(e&&e.message).indexOf("送太快")>=0){ toast(e.message); return; }
@@ -967,14 +968,15 @@ async function saveCase(idx){
   c.result=document.getElementById("m_result").value;
   // 三態：全部填完=已處理；有填異常品處理/處理方式/結果任一=處理中；都沒填=待處理
   c.status=calcStatus(c);
+  let upMail=null;
   if(API_URL){
-    try{ await api("update",{caseNo:c.caseNo,name:c.name,mat:c.mat,qty:c.qty,cls:c.cls,mfg:c.mfg,exp:c.exp,
-      handle:c.handle,method:c.method,result:c.result,status:c.status}); }
+    try{ const ur=await api("update",{caseNo:c.caseNo,name:c.name,mat:c.mat,qty:c.qty,cls:c.cls,mfg:c.mfg,exp:c.exp,
+      handle:c.handle,method:c.method,result:c.result,status:c.status}); upMail=ur&&ur.mail; if(ur&&ur.history)c.history=ur.history; }
     catch(e){ console.warn("雲端更新失敗",e); toast("⚠ 雲端更新失敗，已暫存本機"); }
   }
   if(!save()){toast("⚠ 儲存失敗：本機空間已滿");return;}
   refreshAll();closeModal();
-  toast("已更新　"+c.caseNo);
+  toast("已更新　"+c.caseNo+(upMail?"（狀態已變更）"+mailMsg(upMail):""),upMail?9000:0);
 }
 /* 刪除案件（管理）：確認後刪雲端＋本機，立即更新清單 */
 async function delCase(idx){
@@ -1205,7 +1207,7 @@ batchApply.addEventListener("click",async()=>{
   const desc=[h!==KEEP&&"異常品處理＝"+h,m!==KEEP&&"處理方式＝"+m,r&&("處理結果"+(app?"（附加）":"")+"＝"+r)].filter(Boolean).join("\n");
   if(!confirm("確定套用到 "+list.length+" 件案件？\n\n"+desc))return;
   batchApply.disabled=true;
-  let ok=0,fail=[];
+  let ok=0,fail=[],mailOk=0,mailFail=[];
   for(let i=0;i<list.length;i++){
     const c=list[i];
     batchApply.textContent="處理中 "+(i+1)+"/"+list.length;
@@ -1215,8 +1217,9 @@ batchApply.addEventListener("click",async()=>{
     if(r)c.result=(app&&c.result)?(c.result+"\n"+r):r;
     c.status=calcStatus(c);
     if(API_URL){
-      try{ await api("update",{caseNo:c.caseNo,name:c.name,mat:c.mat,qty:c.qty,cls:c.cls,mfg:c.mfg,exp:c.exp,
-        handle:c.handle,method:c.method,result:c.result,status:c.status}); ok++; }
+      try{ const ur=await api("update",{caseNo:c.caseNo,name:c.name,mat:c.mat,qty:c.qty,cls:c.cls,mfg:c.mfg,exp:c.exp,
+        handle:c.handle,method:c.method,result:c.result,status:c.status}); ok++;
+        if(ur&&ur.mail){ if(ur.mail.emailed)mailOk++; else mailFail.push(c.caseNo); } }
       catch(e){ Object.assign(c,prev); fail.push(c.caseNo); }   // 雲端失敗 → 還原，避免畫面與雲端不一致
     }else ok++;
   }
@@ -1224,7 +1227,8 @@ batchApply.addEventListener("click",async()=>{
   SELECTED.clear(); fail.forEach(k=>SELECTED.add(k));   // 失敗的保留勾選方便重試
   if(!fail.length){b_handle.value=KEEP;b_method.value=KEEP;b_result.value="";b_append.checked=false;}
   refreshAll();
-  toast(fail.length?("完成 "+ok+" 件，失敗 "+fail.length+" 件（仍保持勾選，可再按一次重試）"):("已批次更新 "+ok+" 件"));
+  const mailTxt=(mailOk?"\n✉ 已寄出 "+mailOk+" 封狀態通知信（門市，副本督導；收件信箱見各案件處理歷程）":"")+(mailFail.length?"\n⚠ "+mailFail.length+" 件未寄出通知信："+mailFail.join("、"):"");
+  toast((fail.length?("完成 "+ok+" 件，失敗 "+fail.length+" 件（仍保持勾選，可再按一次重試）"):("已批次更新 "+ok+" 件"))+mailTxt,mailTxt?9000:0);
 });
 
 /* ====== LINE 設定 ====== */
@@ -1443,7 +1447,13 @@ document.addEventListener("keydown",e=>{
   }
   if(e.key==="Escape"&&modalBg.classList.contains("show"))closeModal();
 });
-let toastT;function toast(m){const t=document.getElementById("toast");t.textContent=m;t.classList.add("show");clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove("show"),2600)}
+let toastT;function toast(m,ms){const t=document.getElementById("toast");t.style.whiteSpace="pre-line";t.textContent=m;t.classList.add("show");clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove("show"),ms||2600)}
+// 寄信結果 → 畫面提示文字（寄到哪個信箱、副本給誰；沒寄出就說明原因）
+function mailMsg(m){
+  if(!m)return "";
+  if(!m.emailed)return "\n⚠ 未寄出通知信："+(m.reason||"");
+  return "\n✉ 已寄信通知："+(m.storeMissing?"督導 ":"門市 ")+m.to+(m.cc?"\n　副本督導 "+m.cc:"")+(m.storeMissing?"\n⚠ 門店資料表查無此門市 Email，僅寄督導":"")+(m.supMissing?"\n⚠ 督導未設定 Email，未副本":"");
+}
 function refreshAll(){renderList();updateCasePreview();if(document.getElementById("view-dashboard").classList.contains("active"))renderDash()}
 
 /* ====== 補件（管理端要求 → Email 通知門市 → 門市補件 → 回到處理中）====== */
@@ -1494,7 +1504,7 @@ async function cancelSupp(idx){
   const c=cases[idx];
   if(!confirm("取消「"+c.caseNo+"」的補件要求？門市收到的補件連結會失效。"))return;
   try{ const r=await api("cancelSupp",{caseNo:c.caseNo}); if(r.case)Object.assign(c,r.case); else c.status=r.status||"pend";
-    save();refreshAll();closeModal();toast("已取消補件要求");
+    save();refreshAll();closeModal();toast("已取消補件要求"+mailMsg(r.mail),r.mail?9000:0);
   }catch(e){toast("取消失敗："+e.message);}
 }
 
