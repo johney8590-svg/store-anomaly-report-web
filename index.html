@@ -1007,7 +1007,8 @@ async function saveCase(idx){
   if(API_URL){
     NX.loading("儲存中",["正在儲存案件…","狀態有變更時會寄信通知門市與督導…"]);
     try{ const ur=await api("update",{caseNo:c.caseNo,name:c.name,mat:c.mat,qty:c.qty,cls:c.cls,mfg:c.mfg,exp:c.exp,
-      handle:c.handle,method:c.method,result:c.result,status:c.status}); upMail=ur&&ur.mail; if(ur&&ur.history)c.history=ur.history; }
+      handle:c.handle,method:c.method,result:c.result,status:c.status}); upMail=ur&&ur.mail; if(ur&&ur.history)c.history=ur.history;
+      if(ur&&ur.status){ c.status=ur.status; if(ur.supp!==undefined)c.supp=ur.supp; } }   // 狀態以後端為準（待補件中填了處理欄位會自動改處理中）
     catch(e){ console.warn("雲端更新失敗",e); NX.close(); toast("⚠ 雲端更新失敗，已暫存本機"); }
   }
   if(!save()){NX.close();toast("⚠ 儲存失敗：本機空間已滿");return;}
@@ -1257,6 +1258,7 @@ batchApply.addEventListener("click",async()=>{
     if(API_URL){
       try{ const ur=await api("update",{caseNo:c.caseNo,name:c.name,mat:c.mat,qty:c.qty,cls:c.cls,mfg:c.mfg,exp:c.exp,
         handle:c.handle,method:c.method,result:c.result,status:c.status}); ok++;
+        if(ur&&ur.status){ c.status=ur.status; if(ur.supp!==undefined)c.supp=ur.supp; }
         if(ur&&ur.mail){ if(ur.mail.emailed)mailOk++; else mailFail.push(c.caseNo); } }
       catch(e){ Object.assign(c,prev); fail.push(c.caseNo); }   // 雲端失敗 → 還原，避免畫面與雲端不一致
     }else ok++;
@@ -1493,9 +1495,11 @@ function drawMine(){
     +(c.photos?row("附件",c.photos+" 個照片／影片"):"")
     +'<div style="border-top:1px dashed #ddd;margin-top:8px;padding-top:6px">'
     +(c.handle||c.method||c.result?row("異常品處理",c.handle)+row("處理方式",c.method)+row("處理結果",c.result):'<div style="font-size:13px;color:var(--muted)">總部尚未填寫處理內容</div>')
-    +(c.suppItems&&c.suppItems.length?'<div style="font-size:13px;margin-top:4px;color:#c0392b">⚠ 總部要求補件：'+esc(c.suppItems.join("、"))+'（請看補件通知信）</div>':"")
+    +(c.status==="supp"?'<div style="font-size:13px;margin-top:6px;color:#c0392b">⚠ 總部要求補件：'+esc((c.suppItems||[]).join("、")||"請看說明")+'</div>'
+        +(c.suppToken?'<button class="btn" style="margin-top:8px" data-supp="'+esc(c.caseNo)+'" data-t="'+esc(c.suppToken)+'">前往補件</button>':""):"")
     +'</div></div>').join("");
 }
+document.getElementById("m_list").addEventListener("click",e=>{const b=e.target.closest("button[data-supp]");if(b)openSuppForm(b.dataset.supp,b.dataset.t);});
 document.getElementById("m_store").addEventListener("change",loadMine);
 document.getElementById("m_kw").addEventListener("input",drawMine);
 function statusText(s){return s==="done"?"已處理":s==="doing"?"處理中":s==="supp"?"待補件":"待處理";}
@@ -1726,14 +1730,20 @@ async function openSuppForm(caseNo,token){
     if(!suppMedia.length&&!reply&&!mfg&&!exp&&!qty){toast("請至少上傳附件或填寫補充說明");return;}
     const btn=document.getElementById("sp_submit");btn.disabled=true;btn.textContent="送出中…";
     try{
-      await api("suppSubmit",{caseNo:v.caseNo,t:token,reply,fields:{mfg,exp,qty},
+      NX.loading("補件送出中",["正在上傳檔案…","正在通知總部並寄出確認信…","檔案較大時需要久一點，請再等一下…"]);
+      const sr=await api("suppSubmit",{caseNo:v.caseNo,t:token,reply,fields:{mfg,exp,qty},
         media:suppMedia.map(m=>({name:m.name,type:m.type,data:m.url}))});
-      showModal(`<button class="close-x" onclick="closeModal()">×</button><h2>✅ 補件完成</h2>
-        <p>已送出 ${esc(v.caseNo)} 的補件資料，總部會繼續處理，謝謝！</p>
-        <div class="btn-row"><button class="btn" onclick="closeModal()">關閉</button></div>`);
+      closeModal();
+      NX.done({title:"補件已送出",sub:"案號 "+v.caseNo+"\n案件狀態回到「"+statusText(sr.status)+"」",
+        rows:[{ok:1,title:"已通知總部",sub:"LINE 通知群組"}].concat(mailRows(sr.mail,"補件確認信")),
+        foot:"請不要重複送出。可到「我的案件」查看進度。"});
       try{history.replaceState(null,"",location.pathname);}catch(e){}
       loadSuppBanner();
-    }catch(e){toast("送出失敗："+e.message);btn.disabled=false;btn.textContent="送出補件";}
+      if(document.getElementById("m_store").value)loadMine();
+    }catch(e){
+      btn.disabled=false;btn.textContent="送出補件";
+      NX.done({bad:true,title:"補件送出失敗",sub:String(e&&e.message||e),foot:"您填寫的內容還在，請確認網路後再按一次「送出補件」。"});
+    }
   };
 }
 function renderSuppMedia(){
