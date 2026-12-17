@@ -377,7 +377,7 @@ function doPost(e) {
     if (Array.isArray(body.events)) { handleWebhook_(body.events); return json_({ ok: true }); }
     if (body.token !== CONFIG.API_TOKEN) return json_({ ok: false, error: '未授權' });
     // 管理權限動作：需要正確的管理密碼（門市夥伴只能 create / 讀品名主檔）
-    const adminActions = ['thumbs', 'requestSupp', 'cancelSupp', 'list', 'update', 'delete', 'pushTest', 'saveLine', 'saveProducts', 'saveStores', 'diagLine', 'capturedIds', 'repairCaseNos', 'setCapture'];
+    const adminActions = ['thumbs', 'requestSupp', 'cancelSupp', 'list', 'update', 'batchLine', 'delete', 'pushTest', 'saveLine', 'saveProducts', 'saveStores', 'diagLine', 'capturedIds', 'repairCaseNos', 'setCapture'];
     if (adminActions.indexOf(body.action) >= 0 && body.adminPass !== CONFIG.ADMIN_PASSWORD) {
       return json_({ ok: false, error: '管理密碼錯誤' });
     }
@@ -387,6 +387,7 @@ function doPost(e) {
       case 'submitStatus': return json_({ ok: true, data: submitStatus_(body) });
       case 'listMine':     return json_({ ok: true, data: listMine_(body) });        // 門市：查自己門市的案件
       case 'update':       return json_({ ok: true, data: updateCase_(body) });
+      case 'batchLine':    return json_({ ok: true, data: batchLine_(body) });         // 批次更新結束：把這一批的異動合併成一則 LINE
       case 'delete':       return json_({ ok: true, data: deleteCase_(body) });        // 刪除案件
       case 'pushTest':     return json_({ ok: true, data: pushTest_(body) });
       case 'saveLine':     return json_({ ok: true, data: saveLine_(body) });
@@ -680,14 +681,14 @@ function updateCase_(body) {
         const mail = statusMail_(now, now.status, Object.assign({ tag: '處理方式變更',
           lead: '貴門市回報的物料異常案件，處理方式' + (oldMethod ? '已由「' + oldMethod + '」變更為「' + newMethod + '」' : '已確定為「' + newMethod + '」') + '，請看下方黃色標示的「本次更新」：' }, mOpt));
         mail.kind = 'method';
-        mail.line = lineUpdPush_('🔁 處理方式變更', now, chgList, mail);
+        lineOrDefer_(body, '🔁 處理方式變更', now, chgList, mail);
         addHistory_(sh, row, old.history, '處理方式 ' + (oldMethod || '（未填）') + ' → ' + newMethod, mail.note);
         return Object.assign(rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]), { mail: mail });
       }
       if (body.status !== undefined && body.status !== old.status) {
         // 狀態變更 → Email 通知門市（副本督導）；寄信結果寫進處理歷程，寄信失敗不影響儲存
         const mail = statusMail_(now, old.status, Object.assign({}, mOpt, suppAuto ? { lead: '貴門市回報的物料異常案件，總部已開始處理，狀態更新為「' + statusName_(body.status) + '」，不需要再補件：' } : null));
-        mail.line = lineUpdPush_(LINE_HEAD_[now.status] || '🔔 狀態更新', now, chgList, mail);
+        lineOrDefer_(body, LINE_HEAD_[now.status] || '🔔 狀態更新', now, chgList, mail);
         addHistory_(sh, row, old.history, '狀態 ' + statusName_(old.status) + ' → ' + statusName_(body.status),
           (suppAuto ? '已填處理欄位，補件要求自動取消｜' : '') + (methodChanged && oldMethod ? '處理方式 ' + oldMethod + ' → ' + newMethod + '｜' : '') + mail.note);
         return Object.assign(rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]), { mail: mail });
@@ -1218,6 +1219,45 @@ function lineUpdText_(head, c, chg, mail) {
   if (mail) L.push(mail.emailed ? '✉️ 已 Email 通知門市' + (mail.cc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + cut(mail.reason || '原因不明', 80));
   L.push('管理：' + CONFIG.LINE_LINK);
   return L.join('\n');
+}
+// ── 批次更新：LINE 合併成一則 ──
+// 管理端批次更新時每件帶同一個 batchId；這裡先不推播，把該件的異動暫存（快取 10 分鐘），
+// 等前端呼叫 batchLine 時整批合併成一則訊息（訊息則數依「發送次數」計算，合併可以省額度）。
+function batchKey_(id) { return 'bl_' + String(id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40); }
+function lineOrDefer_(body, head, c, chg, mail) {
+  const id = body && body.batchId ? batchKey_(body.batchId) : '';
+  if (!id || id === 'bl_') { mail.line = lineUpdPush_(head, c, chg, mail); return; }
+  try {
+    const cache = CacheService.getScriptCache();
+    let list = []; try { list = JSON.parse(cache.get(id) || '[]'); } catch (e) { list = []; }
+    list.push({ head: head, store: c.store, name: c.name, caseNo: c.caseNo, qty: c.qty, chg: chg, emailed: !!mail.emailed });
+    cache.put(id, JSON.stringify(list), 600);
+    mail.lineDeferred = true;
+  } catch (e) { mail.line = lineUpdPush_(head, c, chg, mail); }   // 暫存失敗 → 照舊單件推播，不漏通知
+}
+function batchLine_(body) {
+  const id = batchKey_(body.batchId), cache = CacheService.getScriptCache();
+  let list = []; try { list = JSON.parse(cache.get(id) || '[]'); } catch (e) { list = []; }
+  try { cache.put(id, '[]', 60); cache.remove(id); } catch (e) {}   // 先清空再移除，避免重複呼叫時再推一次
+  if (!list.length) return { count: 0, line: null };
+  if (list.length === 1) {   // 只有一件 → 用一般的單件卡片
+    const x = list[0];
+    return { count: 1, line: lineUpdPush_(x.head, x, x.chg, { emailed: x.emailed, reason: '請見案件處理歷程' }) };
+  }
+  const cut = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const sumOf = x => (x.chg || []).map(r => r[0] + '：' + r[1]).join('；');
+  const noMail = list.filter(x => !x.emailed).length;
+  const mailLine = noMail ? '⚠️ ' + noMail + ' 件門市通知信未寄出，請看各案件處理歷程' : '✉️ 已 Email 通知各門市';
+  const L = ['📦 批次更新｜' + list.length + ' 件案件', LINE_BAR_];
+  list.forEach(x => { L.push('▶ ' + x.store + '｜' + x.name + '（' + x.caseNo + '）'); L.push('　' + cut(sumOf(x), 200) + '｜督導：' + (supOf_(x.store) || '-')); });
+  L.push(LINE_BAR_); L.push(mailLine); L.push('管理：' + CONFIG.LINE_LINK);
+  const flex = flexCard_({ head: '📦 批次更新', title: list.length + ' 件案件已更新',
+    blocks: list.slice(0, 12).map(x => ({ title: x.store + '｜' + x.name, main: cut(sumOf(x), 200),
+      sub: x.caseNo + '｜督導：' + (supOf_(x.store) || '-') + (x.emailed ? '' : '｜門市信未寄出') })),
+    note: { ok: !noMail, text: (list.length > 12 ? '（另有 ' + (list.length - 12) + ' 件未列出）' : '') + mailLine },
+    link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' });
+  let line; try { line = pushText_(cut(L.join('\n'), 4500), flex, list.map(x => supOf_(x.store))); } catch (e) { line = { ok: false, reason: String(e && e.message || e) }; }
+  return { count: list.length, line: line };
 }
 // 推播並回傳 { ok, reason }；任何錯誤都不影響案件儲存
 function lineUpdPush_(head, c, chg, mail) {

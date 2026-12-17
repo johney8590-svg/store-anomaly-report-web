@@ -1247,6 +1247,7 @@ batchApply.addEventListener("click",async()=>{
   if(!confirm("確定套用到 "+list.length+" 件案件？\n\n"+desc))return;
   batchApply.disabled=true;
   let ok=0,fail=[],mailOk=0,mailFail=[];
+  const batchId="b"+Date.now().toString(36)+Math.random().toString(36).slice(2,8);   // 這一批的 LINE 合併成一則
   for(let i=0;i<list.length;i++){
     const c=list[i];
     batchApply.textContent="處理中 "+(i+1)+"/"+list.length;
@@ -1258,20 +1259,24 @@ batchApply.addEventListener("click",async()=>{
     c.status=calcStatus(c);
     if(API_URL){
       try{ const ur=await api("update",{caseNo:c.caseNo,name:c.name,mat:c.mat,qty:c.qty,cls:c.cls,mfg:c.mfg,exp:c.exp,
-        handle:c.handle,method:c.method,result:c.result,status:c.status}); ok++;
+        handle:c.handle,method:c.method,result:c.result,status:c.status,batchId:batchId}); ok++;
         if(ur&&ur.status){ c.status=ur.status; if(ur.supp!==undefined)c.supp=ur.supp; }
         if(ur&&ur.mail){ if(ur.mail.emailed)mailOk++; else mailFail.push(c.caseNo); } }
       catch(e){ Object.assign(c,prev); fail.push(c.caseNo); }   // 雲端失敗 → 還原，避免畫面與雲端不一致
     }else ok++;
   }
+  let bLine=null;
+  if(API_URL&&ok){ try{ NX.step("正在推播 LINE 群組…"); bLine=await api("batchLine",{batchId:batchId}); }catch(e){ bLine={count:-1,line:{ok:false,reason:e.message}}; } }
   save(); batchApply.disabled=false; batchApply.textContent="套用到勾選案件";
   SELECTED.clear(); fail.forEach(k=>SELECTED.add(k));   // 失敗的保留勾選方便重試
   if(!fail.length){b_handle.value=KEEP;b_method.value=KEEP;b_result.value="";b_append.checked=false;}
   refreshAll();
   const bRows=[{ok:1,title:"已更新 "+ok+" 件"}];
   if(fail.length)bRows.push({ok:0,title:"更新失敗 "+fail.length+" 件",sub:fail.join("、")+"\n仍保持勾選，可再按一次重試。"});
-  if(mailOk)bRows.push({ok:1,title:"已寄出 "+mailOk+" 封通知信（狀態或處理方式變更）",sub:"收件人為各門市，並逐件推播 LINE 群組；信箱見各案件的處理歷程。"});
+  if(mailOk)bRows.push({ok:1,title:"已寄出 "+mailOk+" 封通知信（狀態或處理方式變更）",sub:"收件人為各門市；信箱見各案件的處理歷程。"});
   if(mailFail.length)bRows.push({ok:0,title:mailFail.length+" 件沒有寄出通知信",sub:mailFail.join("、")});
+  if(bLine&&bLine.count!==0&&bLine.line)bRows.push(bLine.line.ok?{ok:1,title:"已推播 LINE 群組（"+(bLine.count>1?bLine.count+" 件合併成一則":"1 則")+"）",sub:"督導與總部人員請看 LINE"}
+    :{ok:0,title:"LINE 群組沒有推播成功",sub:"原因："+nxReason(bLine.line.reason)+"\n案件都已更新，請另外通知督導。"});
   NX.done({bad:!ok,title:"批次更新完成",rows:bRows});
 });
 
