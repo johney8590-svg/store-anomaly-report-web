@@ -998,7 +998,7 @@ function sendStatusMail_(c, oldStatus, opt0) {
   const text = c.store + ' 夥伴您好：\n\n' + lead + '\n\n' + updBoxText_(chg) +
     rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n查看案件進度（我的案件）：' + link;
   const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
-  // 例外：補件相關信件（補件完成、取消補件）副本督導
+  // 目前沒有信件使用 ccSup（補件完成只寄門市）；保留參數以便日後需要副本督導時啟用
   const supCc = opt0.ccSup ? supEmailOf_(supOf_(c.store)) : '';
   if (supCc && supCc.toLowerCase() !== to.toLowerCase()) opt.cc = supCc;
   MailApp.sendEmail(opt);
@@ -1048,8 +1048,10 @@ function cancelSupp_(body) {
   setField_(sh, f.row, 'supp', JSON.stringify(supp));
   setField_(sh, f.row, 'status', back);
   const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
-  const mail = statusMail_(after, 'supp', { ccSup: true, changes: [['狀態', '待補件 → ' + statusName_(back) + '（總部已取消補件要求，不需要再補件）']] });
-  mail.line = lineUpdPush_('↩️ 取消補件要求', after, [['狀態', '待補件 → ' + statusName_(back) + '（不需要再補件）']], mail);
+  // 2026-12-17：取消補件不寄 Email，只推播 LINE 群組
+  const mail = { emailed: false, skip: true, note: '' };
+  mail.line = lineUpdPush_('↩️ 取消補件要求', after, [['狀態', '待補件 → ' + statusName_(back) + '（不需要再補件）']], null);
+  mail.note = mail.line && mail.line.ok ? '已推播 LINE 群組（不寄信）' : '不寄信；LINE 未推播成功';
   addHistory_(sh, f.row, c.history, '取消補件要求', mail.note);
   return { caseNo: c.caseNo, status: back, mail: mail, case: rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]) };
 }
@@ -1113,7 +1115,7 @@ function suppSubmit_(body) {
     // Email 只寄門市（留有補件完成的紀錄）；督導與總部人員看 LINE 群組
     const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
     const suppChg = [['門市補件內容', changed.join('；') || '-'], ['狀態', '待補件 → ' + statusName_(SUPP.AFTER_STATUS)]];
-    const mail = statusMail_(after, 'supp', { ccSup: true, tag: '已收到補件', lead: '已收到貴門市的補件資料，總部將繼續處理：', changes: suppChg });
+    const mail = statusMail_(after, 'supp', { tag: '已收到補件', lead: '已收到貴門市的補件資料，總部將繼續處理：', changes: suppChg });
     mail.line = lineUpdPush_('📎 門市已補件', after, suppChg, mail);
     return { ok: true, caseNo: c.caseNo, status: SUPP.AFTER_STATUS, mail: mail };
   } finally { lock.releaseLock(); }
@@ -1153,6 +1155,7 @@ function pushText_(text) {
 
 // ===== 每日催辦（觸發條件：執行一次 installSuppTrigger 即自動每天早上 9 點跑）=====
 function dailySuppReminder() {
+  return 0;   // 2026-12-17：停用催辦（不再寄催辦信）。要恢復時移除這一行即可。
   const sh = getSheet_();
   const values = sh.getDataRange().getValues();
   const now = Date.now(), gap = SUPP.REMIND_DAYS * 24 * 3600 * 1000 - 30 * 60 * 1000;   // 容許 30 分鐘誤差

@@ -1583,6 +1583,7 @@ function lineRows(m){
 }
 function mailRows(m,what){
   if(!m)return [];
+  if(m.skip)return lineRows(m);
   if(!m.emailed)return [{ok:0,title:what+"沒有寄出",sub:"原因："+nxReason(m.reason)}].concat(lineRows(m));
   return [{ok:1,title:"已寄"+what+"給門市",sub:m.to}].concat(m.cc?[{ok:1,title:"已副本給督導",sub:m.cc}]:[]).concat(lineRows(m));
 }
@@ -1635,7 +1636,7 @@ function openSuppRequest(idx){
     <div class="ck-grid">${SUPP_ITEMS.map(it=>`<label><input type="checkbox" class="sp_it" value="${it}" ${(cur.items||[]).indexOf(it)>=0?"checked":""}> ${it}</label>`).join("")}</div>
     <label>給門市的說明</label>
     <textarea id="sp_note" placeholder="例：請拍外箱標籤與破損處特寫各一張">${esc(cur.note||"")}</textarea>
-    <div class="pill-note" style="margin-top:10px">送出後案件狀態改為「待補件」，系統會 Email 通知門市（門市Email，副本給負責督導），並推播 LINE 群組，信中附補件連結。門市隔天還沒補，系統每天早上 9 點自動催辦。</div>
+    <div class="pill-note" style="margin-top:10px">送出後案件狀態改為「待補件」，系統會 Email 通知門市（門市Email，副本給負責督導），並推播 LINE 群組，信中附補件連結。</div>
     <div class="btn-row"><button class="btn" id="sp_send" onclick="sendSuppRequest(${idx})">送出補件通知</button><button class="btn ghost" onclick="openCase(${idx})">返回</button></div>`);
 }
 async function sendSuppRequest(idx){
