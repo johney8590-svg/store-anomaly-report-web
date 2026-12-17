@@ -62,8 +62,7 @@ const DEFAULT_SUP_EMAILS = {
   '呂韋興 Robert': 'Robertlu@1992sharetea.com',
   '許瑛琪 Lydia':  'lydiahsu@1992sharetea.com',
   '劉靜蓮 Jill':   'jillianliu@1992sharetea.com',
-  '劉邦鑫 Benson': 'bensonliu@1992sharetea.com',
-  '林凱琳 Liisa':  'liisalin@1992sharetea.com'
+  '劉邦鑫 Benson': 'bensonliu@1992sharetea.com'
 };
 
 // 品名主檔初始資料（料號相同者已去重，保留 UG 版本）。
