@@ -52,7 +52,7 @@ const HEADERS = ['caseNo','date','store','name','mat','mfg','exp','qty','cls','d
 // ===== 補件設定 =====
 const SUPP = {
   SITE_URL: 'https://johney8590-svg.github.io/store-anomaly-report-web/index.html', // 門市補件頁（Script Property: SITE_URL 可覆寫）
-  REMIND_DAYS: 1,                // 幾天沒補就催辦
+  REMIND_DAYS: 3,                // 待補件超過幾天就在 LINE 群組催辦；之後每隔這麼多天再催一次
   AFTER_STATUS: 'doing',         // 門市補件後回到「處理中」
   ITEMS: ['照片', '影片', '製造日期／有效日期', '批號或包裝標示照片', '異常數量', '其他說明']
 };
@@ -1155,27 +1155,36 @@ function pushText_(text) {
 
 // ===== 每日催辦（觸發條件：執行一次 installSuppTrigger 即自動每天早上 9 點跑）=====
 function dailySuppReminder() {
-  return 0;   // 2026-12-17：停用催辦（不再寄催辦信）。要恢復時移除這一行即可。
+  // 2026-12-17：催辦只推播 LINE 群組（不寄 Email）。待補件超過 REMIND_DAYS 天未補 → 催一次；
+  //   之後每 REMIND_DAYS 天再催，直到門市補件完成或總部取消補件。當天到期的案件合併成一則訊息。
   const sh = getSheet_();
   const values = sh.getDataRange().getValues();
-  const now = Date.now(), gap = SUPP.REMIND_DAYS * 24 * 3600 * 1000 - 30 * 60 * 1000;   // 容許 30 分鐘誤差
-  let sent = 0, overdue = [];
+  const DAY = 24 * 3600 * 1000, now = Date.now(), gap = SUPP.REMIND_DAYS * DAY - 3 * 3600 * 1000;   // 容許 3 小時誤差（每日排程實際執行時間會前後浮動）
+  const due = [];
   for (let i = 1; i < values.length; i++) {
     const c = rowToObj_(values[i]);
     if (c.status !== 'supp' || !c.supp || !c.supp.token) continue;
     const last = new Date(c.supp.remindAt || c.supp.at).getTime();
     if (!(now - last >= gap)) continue;
-    const supp = Object.assign({}, c.supp, { remindAt: new Date().toISOString(), remindCount: (c.supp.remindCount || 0) + 1 });
-    try { sendSuppMail_(c, supp, true); sent++; } catch (e) { Logger.log('催辦失敗 ' + c.caseNo + '：' + e); }
-    setField_(sh, i + 1, 'supp', JSON.stringify(supp));
-    addHistory_(sh, i + 1, c.history, '催辦補件（第 ' + supp.remindCount + ' 次）', '');
-    overdue.push(c.store + '｜' + c.name + '（' + c.caseNo + '，已催 ' + supp.remindCount + ' 次）');
+    due.push({ row: i + 1, c: c, n: (c.supp.remindCount || 0) + 1, days: Math.max(SUPP.REMIND_DAYS, Math.round((now - new Date(c.supp.at).getTime()) / DAY)) });
   }
-  if (overdue.length) {
-    try { pushText_('⏰【待補件催辦】以下案件門市尚未補件，已再次寄信通知：\n' + overdue.map(x => '・' + x).join('\n')); } catch (e) {}
-  }
-  Logger.log('催辦完成：寄出 ' + sent + ' 封');
-  return sent;
+  if (!due.length) { Logger.log('催辦：沒有到期的待補件案件'); return 0; }
+  const L = ['⏰ 補件催辦｜' + due.length + ' 件超過 ' + SUPP.REMIND_DAYS + ' 天未補', LINE_BAR_];
+  due.forEach(d => {
+    L.push('▶ ' + d.c.store + '｜' + d.c.name + '（' + d.c.caseNo + '）');
+    L.push('　需補：' + ((d.c.supp.items || []).join('、') || '見總部說明') + '｜已等 ' + d.days + ' 天｜第 ' + d.n + ' 次催辦｜督導：' + (supOf_(d.c.store) || '-'));
+  });
+  L.push(LINE_BAR_);
+  L.push('請督導協助提醒門市補件（門市可從「我的案件」按「前往補件」上傳）。');
+  L.push('管理：' + CONFIG.LINE_LINK);
+  let pr; try { pr = pushText_(L.join('\n')); } catch (e) { pr = { ok: false, reason: String(e && e.message || e) }; }
+  if (!pr || !pr.ok) { Logger.log('催辦 LINE 推播失敗：' + (pr && pr.reason)); return 0; }   // 沒推成功就不記錄，隔天會再試
+  due.forEach(d => {
+    setField_(sh, d.row, 'supp', JSON.stringify(Object.assign({}, d.c.supp, { remindAt: new Date().toISOString(), remindCount: d.n })));
+    addHistory_(sh, d.row, d.c.history, '催辦補件（第 ' + d.n + ' 次）', '已推播 LINE 群組');
+  });
+  Logger.log('催辦完成：LINE 推播 ' + due.length + ' 件');
+  return due.length;
 }
 function installSuppTrigger() {
   ScriptApp.getProjectTriggers().filter(t => t.getHandlerFunction() === 'dailySuppReminder').forEach(t => ScriptApp.deleteTrigger(t));
