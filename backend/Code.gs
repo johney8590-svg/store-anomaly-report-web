@@ -757,8 +757,31 @@ function pushLine_(obj, media, line) {
   const token = (line && line.token) || CONFIG.LINE_TOKEN;
   const toRaw = (line && line.to)    || CONFIG.LINE_TO;
   if (!token) return { targets: 0, results: [] };
-  const messages = [{ type: 'text', text: buildLineMsg_(obj, line) }];
+  const tplText = buildLineMsg_(obj, line);
   const targets = String(toRaw || '').split(',').map(s => s.trim()).filter(Boolean);
+  // 新案卡片：欄位固定如下；「LINE 通知設定」的範本文字保留作為手機通知預覽，以及卡片被拒收時的備援內容
+  let newFlex = null;
+  try {
+    newFlex = flexMsg_(tplText, flexCard_({ head: '🆕 門市物料異常通知', title: (obj.store || '-') + '｜' + (obj.name || '-'),
+      changes: [['異常說明', obj.desc || '-'], ['異常數量', obj.qty || '-']], chgTitle: '異常內容',
+      info: [['案件編號', obj.caseNo], ['異常分類', obj.cls || '-'], ['異常料號', obj.mat || '-'], ['製造日期', obj.mfg || '-'], ['有效日期', obj.exp || '-'],
+             ['異常日期', obj.date || '-'], ['督導', supOf_(obj.store) || '-'], ['附件', ((media || []).length) + ' 個']],
+      link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' }));
+  } catch (e) { newFlex = null; }
+  if (newFlex) {
+    const one = (url, payload) => UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify(payload), muteHttpExceptions: true });
+    let fr = [];
+    try {
+      fr = !targets.length ? [one('https://api.line.me/v2/bot/message/broadcast', { messages: [newFlex] })]
+                           : targets.map(id => one('https://api.line.me/v2/bot/message/push', { to: id, messages: [newFlex] }));
+    } catch (e) { fr = []; }
+    if (fr.length && fr.every(r => r.getResponseCode() === 200))
+      return { targets: targets.length, broadcast: !targets.length, flex: true, results: fr.map((r, i) => ({ to: targets[i] || '', code: 200, detail: '' })) };
+    if (fr.some(r => r.getResponseCode() === 200)) // 部分對象已收到卡片 → 不再整批重送文字，回報實際結果
+      return { targets: targets.length, flex: true, results: fr.map((r, i) => ({ to: targets[i] || '', code: r.getResponseCode(), detail: r.getContentText() })) };
+  }
+  const messages = [{ type: 'text', text: tplText }];
 
   if (!targets.length) {
     const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/broadcast', {
@@ -1121,6 +1144,61 @@ function suppSubmit_(body) {
   } finally { lock.releaseLock(); }
 }
 // 純文字推播到既有 LINE 目標（同新案通知的對象）
+// ===== LINE Flex Message（卡片式訊息）=====
+// 卡片結構：彩色標題列（事件＋門市／品項）→ 黃底「本次更新」區塊（粗體紅字）→ 背景資訊 → 寄信結果 → 按鈕。
+// Flex 格式若被 LINE 拒收（非 200），發送端會自動改用純文字重送，所以不會漏通知。
+function flexStr_(s, n) { s = String(s == null ? '' : s).replace(/\s+$/, ''); if (!s) s = '-'; return s.length > n ? s.slice(0, n) + '…' : s; }
+function flexColor_(head) {
+  head = String(head || '');
+  if (head.indexOf('催辦') >= 0 || head.indexOf('補件') >= 0) return '#B26A00';       // 補件相關：琥珀
+  if (head.indexOf('待討論') >= 0 || head.indexOf('無法') >= 0) return '#B21F2D';      // 需注意：紅
+  if (head.indexOf('已結案') >= 0 || head.indexOf('已處理') >= 0) return '#2D5016';    // 完成：深綠
+  return '#3A6B20';
+}
+// opt：{ head, title, changes:[[欄位,內容]], info:[[欄位,內容]], note:{ok,text}, link, linkLabel, chgTitle }
+function flexCard_(opt) {
+  var body = [];
+  if (opt.changes && opt.changes.length) {
+    var box = [{ type: 'text', text: opt.chgTitle || '★ 本次更新', size: 'xs', weight: 'bold', color: '#8A5A00' }];
+    opt.changes.slice(0, 8).forEach(function (r) {
+      box.push({ type: 'box', layout: 'vertical', margin: 'sm', contents: [
+        { type: 'text', text: flexStr_(r[0], 40), size: 'xs', color: '#8A5A00' },
+        { type: 'text', text: flexStr_(r[1], 500), size: 'md', weight: 'bold', color: '#B21F2D', wrap: true }
+      ] });
+    });
+    body.push({ type: 'box', layout: 'vertical', backgroundColor: '#FFF4CC', cornerRadius: 'md', paddingAll: 'md', contents: box });
+  }
+  (opt.blocks || []).forEach(function (b, i) {
+    if (i || body.length) body.push({ type: 'separator', margin: 'md' });
+    body.push({ type: 'box', layout: 'vertical', margin: 'md', contents: [
+      { type: 'text', text: flexStr_(b.title, 80), size: 'sm', weight: 'bold', color: '#2C2C2C', wrap: true },
+      { type: 'text', text: flexStr_(b.main, 200), size: 'sm', weight: 'bold', color: '#B21F2D', wrap: true },
+      { type: 'text', text: flexStr_(b.sub, 200), size: 'xs', color: '#888888', wrap: true }
+    ] });
+  });
+  if (opt.info && opt.info.length) {
+    if (body.length) body.push({ type: 'separator', margin: 'md' });
+    opt.info.forEach(function (r, i) {
+      body.push({ type: 'box', layout: 'baseline', spacing: 'sm', margin: i ? 'sm' : 'md', contents: [
+        { type: 'text', text: flexStr_(r[0], 20), size: 'sm', color: '#888888', flex: 2 },
+        { type: 'text', text: flexStr_(r[1], 300), size: 'sm', color: '#2C2C2C', wrap: true, flex: 5 }
+      ] });
+    });
+  }
+  if (opt.note && opt.note.text) body.push({ type: 'text', text: flexStr_(opt.note.text, 200), size: 'sm', margin: 'md', wrap: true, weight: 'bold', color: opt.note.ok ? '#2D5016' : '#B21F2D' });
+  if (!body.length) body.push({ type: 'text', text: '-', size: 'sm' });
+  var bubble = { type: 'bubble',
+    header: { type: 'box', layout: 'vertical', backgroundColor: flexColor_(opt.head), paddingAll: 'lg', contents: [
+      { type: 'text', text: flexStr_(opt.head, 60), size: 'sm', weight: 'bold', color: '#FFFFFF', wrap: true },
+      { type: 'text', text: flexStr_(opt.title, 120), size: 'lg', weight: 'bold', color: '#FFFFFF', wrap: true, margin: 'xs' }
+    ] },
+    body: { type: 'box', layout: 'vertical', paddingAll: 'lg', contents: body } };
+  if (opt.link && /^https:\/\/\S+$/.test(String(opt.link)) && String(opt.link).length <= 1000)
+    bubble.footer = { type: 'box', layout: 'vertical', contents: [
+      { type: 'button', style: 'primary', height: 'sm', color: '#2D5016', action: { type: 'uri', label: flexStr_(opt.linkLabel || '查看案件', 20), uri: String(opt.link) } } ] };
+  return bubble;
+}
+function flexMsg_(alt, bubble) { return { type: 'flex', altText: flexStr_(alt, 380), contents: bubble }; }
 // ── LINE 異動通知（聚焦版）──
 // 第 1 行＝事件｜門市（手機通知預覽就看得到）；分隔線中間只放「本次更新」；下方才是少量背景資訊。
 const LINE_HEAD_ = { done: '✅ 已處理', doing: '🔧 處理中', pend: '🔔 狀態更新', supp: '📎 待補件' };
@@ -1137,13 +1215,26 @@ function lineUpdText_(head, c, chg, mail) {
 }
 // 推播並回傳 { ok, reason }；任何錯誤都不影響案件儲存
 function lineUpdPush_(head, c, chg, mail) {
-  try { return pushText_(lineUpdText_(head, c, chg, mail)); }
+  try {
+    const flex = flexCard_({ head: head, title: c.store + '｜' + c.name, changes: chg || [],
+      info: [['案件編號', c.caseNo], ['異常數量', c.qty || '-'], ['督導', supOf_(c.store) || '-']],
+      note: mail ? { ok: !!mail.emailed, text: mail.emailed ? '✉️ 已 Email 通知門市' + (mail.cc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + (mail.reason || '原因不明') } : null,
+      link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' });
+    return pushText_(lineUpdText_(head, c, chg, mail), flex);
+  }
   catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
 }
-function pushText_(text) {
+// 有 flex 就先送卡片；LINE 回非 200（格式被拒收）時自動改送純文字，確保不漏通知
+function pushText_(text, flex) {
+  if (flex) {
+    let r; try { r = pushMsgs_([flexMsg_(text, flex)]); } catch (e) { r = { ok: false }; }
+    if (r && r.ok) return r;
+  }
+  return pushMsgs_([{ type: 'text', text: text }]);
+}
+function pushMsgs_(msgs) {
   const line = lineCfg_();
   if (!line.token) return { ok: false, reason: '未設定 LINE 通知' };
-  const msgs = [{ type: 'text', text: text }];
   const targets = String(line.to || '').split(',').map(x => x.trim()).filter(Boolean);
   const call = (url, payload) => UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + line.token }, payload: JSON.stringify(payload), muteHttpExceptions: true });
@@ -1177,7 +1268,11 @@ function dailySuppReminder() {
   L.push(LINE_BAR_);
   L.push('請督導協助提醒門市補件（門市可從「我的案件」按「前往補件」上傳）。');
   L.push('管理：' + CONFIG.LINE_LINK);
-  let pr; try { pr = pushText_(L.join('\n')); } catch (e) { pr = { ok: false, reason: String(e && e.message || e) }; }
+  const rFlex = flexCard_({ head: '⏰ 補件催辦', title: due.length + ' 件超過 ' + SUPP.REMIND_DAYS + ' 天未補',
+    blocks: due.slice(0, 12).map(d => ({ title: d.c.store + '｜' + d.c.name,
+      main: '需補：' + ((d.c.supp.items || []).join('、') || '見總部說明'), sub: '已等 ' + d.days + ' 天｜第 ' + d.n + ' 次催辦｜督導：' + (supOf_(d.c.store) || '-') + '｜' + d.c.caseNo })),
+    note: { ok: false, text: (due.length > 12 ? '（另有 ' + (due.length - 12) + ' 件未列出）' : '') + '請督導協助提醒門市補件' }, link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' });
+  let pr; try { pr = pushText_(L.join('\n'), rFlex); } catch (e) { pr = { ok: false, reason: String(e && e.message || e) }; }
   if (!pr || !pr.ok) { Logger.log('催辦 LINE 推播失敗：' + (pr && pr.reason)); return 0; }   // 沒推成功就不記錄，隔天會再試
   due.forEach(d => {
     setField_(sh, d.row, 'supp', JSON.stringify(Object.assign({}, d.c.supp, { remindAt: new Date().toISOString(), remindCount: d.n })));
