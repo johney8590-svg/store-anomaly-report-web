@@ -624,7 +624,7 @@ function createCase_(body) {
       line.ok = rs.length > 0 && rs.every(r => r.code === 200);
       if (!line.ok) line.reason = rs.length ? 'LINE 回應 ' + rs.map(r => r.code).join(',') : '未設定 LINE 通知';
     } catch (e) { line.reason = String(e && e.message || e); }
-    // 新案 → 受理信寄門市（副本督導）；結果回傳給前端顯示「信寄到哪裡」
+    // 新案 → 受理信只寄門市（督導與總部人員看 LINE）；結果回傳給前端顯示「信寄到哪裡」
     const mail = statusMail_(obj, '');
     rememberSubmit_(cache, cid, dupKey, { case: saved, mail: mail, line: line, done: true });
     return Object.assign({}, saved, { mail: mail, line: line });
@@ -681,12 +681,14 @@ function updateCase_(body) {
         const mail = statusMail_(now, now.status, Object.assign({ tag: '處理方式變更',
           lead: '貴門市回報的物料異常案件，處理方式' + (oldMethod ? '已由「' + oldMethod + '」變更為「' + newMethod + '」' : '已確定為「' + newMethod + '」') + '，請看下方黃色標示的「本次更新」：' }, mOpt));
         mail.kind = 'method';
+        mail.line = lineUpdPush_('🔁 處理方式變更', now, chgList, mail);
         addHistory_(sh, row, old.history, '處理方式 ' + (oldMethod || '（未填）') + ' → ' + newMethod, mail.note);
         return Object.assign(rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]), { mail: mail });
       }
       if (body.status !== undefined && body.status !== old.status) {
         // 狀態變更 → Email 通知門市（副本督導）；寄信結果寫進處理歷程，寄信失敗不影響儲存
         const mail = statusMail_(now, old.status, Object.assign({}, mOpt, suppAuto ? { lead: '貴門市回報的物料異常案件，總部已開始處理，狀態更新為「' + statusName_(body.status) + '」，不需要再補件：' } : null));
+        mail.line = lineUpdPush_(LINE_HEAD_[now.status] || '🔔 狀態更新', now, chgList, mail);
         addHistory_(sh, row, old.history, '狀態 ' + statusName_(old.status) + ' → ' + statusName_(body.status),
           (suppAuto ? '已填處理欄位，補件要求自動取消｜' : '') + (methodChanged && oldMethod ? '處理方式 ' + oldMethod + ' → ' + newMethod + '｜' : '') + mail.note);
         return Object.assign(rowToObj_(sh.getRange(row, 1, 1, HEADERS.length).getValues()[0]), { mail: mail });
@@ -929,9 +931,7 @@ function esc_(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').repl
 function sendSuppMail_(c, supp, isRemind) {
   const to = storeEmail_(c.store);
   if (!to) return { emailed: false, reason: '門店資料表找不到「' + c.store + '」的門市Email' };
-  const sup = supOf_(c.store);
-  const cc = supEmailOf_(sup);   // 副本：該門市負責督導（督導信箱以修繕系統「督導 Email 通知」為準）
-  const ccReason = !sup ? '門市「' + c.store + '」未設定負責督導' : (!cc ? '督導「' + sup + '」未設定 Email' : '');
+  // 2026-12-17：只寄門市，不副本督導（督導看 LINE 群組）
   const link = suppLink_(c, supp.token);
   const subject = (isRemind ? '【催辦｜請盡速補件】' : '【需補件】') + c.store + '｜' + c.name + '（' + c.caseNo + '）';
   const items = (supp.items || []).join('、') || '-';
@@ -951,12 +951,11 @@ function sendSuppMail_(c, supp, isRemind) {
   const text = c.store + ' 夥伴您好：\n\n' + (isRemind ? '以下案件仍待補件，請盡速完成。' : '總部需要門市補充以下案件資料。') + '\n\n' +
     rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n前往補件：' + link;
   const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
-  if (cc && cc.toLowerCase() !== to.toLowerCase()) opt.cc = cc;
   MailApp.sendEmail(opt);
-  return { emailed: true, to: to, cc: opt.cc || '', sup: sup, ccReason: ccReason };
+  return { emailed: true, to: to, cc: '' };
 }
-// ===== 狀態變更通知信（門市＋督導）=====
-// 收件：門店資料表「門市Email」；副本：該門市負責督導。門市信箱查不到時只寄督導。
+// ===== 狀態變更通知信（只寄門市）=====
+// 收件：門店資料表「門市Email」。2026-12-17 起不副本督導（督導與總部人員看 LINE 群組）。
 // 內容只放門市可看的欄位（狀態、異常品處理、處理方式、處理結果），不含管理端連結。
 // ===== 信件「本次更新」標示：置頂黃底框＋粗體；明細表中有變動的列也用黃底粗體 =====
 function updBoxHtml_(chg) {
@@ -973,10 +972,8 @@ function updBoxText_(chg) {
 // opt：{ lead: 自訂開場句, tag: 自訂主旨標籤, changes: [[欄位, 變更內容]] 本次更新清單 }
 function sendStatusMail_(c, oldStatus, opt0) {
   opt0 = opt0 || {};
-  const store = storeEmail_(c.store);
-  const sup = supOf_(c.store), supMail = supEmailOf_(sup);
-  const to = store || supMail;
-  if (!to) return { emailed: false, reason: '門市與督導都查不到 Email' };
+  const to = storeEmail_(c.store);
+  if (!to) return { emailed: false, reason: '門店資料表找不到「' + c.store + '」的門市Email' };
   const isNew = !oldStatus;   // 沒有舊狀態＝門市剛送出的新案（受理信）
   const from = statusName_(oldStatus), cur = statusName_(c.status);
   const lead = opt0.lead || (isNew ? '已收到貴門市回報的物料異常案件，總部將儘速處理：' : '貴門市回報的物料異常案件，狀態已更新為「' + cur + '」：');
@@ -1000,9 +997,8 @@ function sendStatusMail_(c, oldStatus, opt0) {
   const text = c.store + ' 夥伴您好：\n\n' + lead + '\n\n' + updBoxText_(chg) +
     rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n查看案件進度（我的案件）：' + link;
   const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
-  if (store && supMail && supMail.toLowerCase() !== store.toLowerCase()) opt.cc = supMail;
   MailApp.sendEmail(opt);
-  return { emailed: true, to: to, cc: opt.cc || '', storeMissing: !store, supMissing: !supMail };
+  return { emailed: true, to: to, cc: '' };
 }
 // 寄信並回傳結果 { emailed, to, cc, reason, note }；note 寫進處理歷程，其餘給前端顯示
 function statusMail_(c, oldStatus, opt0) {
@@ -1010,8 +1006,7 @@ function statusMail_(c, oldStatus, opt0) {
   try { r = sendStatusMail_(c, oldStatus, opt0); }
   catch (e) { r = { emailed: false, reason: '寄送失敗：' + String(e && e.message || e) }; }
   r.note = !r.emailed ? '未寄出通知信：' + r.reason
-    : '已 Email 通知：' + r.to + (r.cc ? '（副本 ' + r.cc + '）' : '') +
-      (r.storeMissing ? '｜門店資料表查無門市Email，僅寄督導' : '') + (r.supMissing ? '｜督導未設定 Email' : '');
+    : '已 Email 通知門市：' + r.to;
   return r;
 }
 function fmtTw_(iso) { try { return Utilities.formatDate(new Date(iso), 'Asia/Taipei', 'MM/dd HH:mm'); } catch (e) { return String(iso || ''); } }
@@ -1033,6 +1028,8 @@ function requestSupp_(body) {
     addHistory_(sh, f.row, c.history, '要求補件', (items.join('、') + (note ? '｜' + note : '')));
     let mail;
     try { mail = sendSuppMail_(c, supp, false); } catch (e) { mail = { emailed: false, reason: String(e.message || e) }; }
+    mail.line = lineUpdPush_('📎 要求門市補件', c,
+      [['狀態', statusName_(c.status) + ' → 待補件'], ['需補資料', items.join('、') || '-']].concat(note ? [['總部說明', note]] : []), mail);
     return Object.assign({ caseNo: c.caseNo, status: 'supp' }, mail,
       { case: rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]) });
   } finally { lock.releaseLock(); }
@@ -1048,6 +1045,7 @@ function cancelSupp_(body) {
   setField_(sh, f.row, 'status', back);
   const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
   const mail = statusMail_(after, 'supp', { changes: [['狀態', '待補件 → ' + statusName_(back) + '（總部已取消補件要求，不需要再補件）']] });
+  mail.line = lineUpdPush_('↩️ 取消補件要求', after, [['狀態', '待補件 → ' + statusName_(back) + '（不需要再補件）']], mail);
   addHistory_(sh, f.row, c.history, '取消補件要求', mail.note);
   return { caseNo: c.caseNo, status: back, mail: mail, case: rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]) };
 }
@@ -1108,26 +1106,45 @@ function suppSubmit_(body) {
     setField_(sh, f.row, 'supp', JSON.stringify(supp));
     setField_(sh, f.row, 'status', SUPP.AFTER_STATUS);
     addHistory_(sh, f.row, c.history, '門市已補件', changed.join('；'));
-    // 通知管理群組（LINE）；Email 寄給門市、副本督導（門市留有補件完成的紀錄，督導可追蹤）
-    const text = '🔁【門市已補件】\n案件編號：' + c.caseNo + '\n門市：' + c.store + '\n品名：' + c.name +
-      '\n補件內容：' + (changed.join('；') || '-') + '\n狀態：待補件 → ' + statusName_(SUPP.AFTER_STATUS) + '\n連結：' + CONFIG.LINE_LINK;
-    try { pushText_(text); } catch (e) {}
+    // Email 只寄門市（留有補件完成的紀錄）；督導與總部人員看 LINE 群組
     const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
-    const mail = statusMail_(after, 'supp', { tag: '已收到補件', lead: '已收到貴門市的補件資料，總部將繼續處理：',
-      changes: [['門市補件內容', changed.join('；') || '-'], ['狀態', '待補件 → ' + statusName_(SUPP.AFTER_STATUS)]] });
+    const suppChg = [['門市補件內容', changed.join('；') || '-'], ['狀態', '待補件 → ' + statusName_(SUPP.AFTER_STATUS)]];
+    const mail = statusMail_(after, 'supp', { tag: '已收到補件', lead: '已收到貴門市的補件資料，總部將繼續處理：', changes: suppChg });
+    mail.line = lineUpdPush_('📎 門市已補件', after, suppChg, mail);
     return { ok: true, caseNo: c.caseNo, status: SUPP.AFTER_STATUS, mail: mail };
   } finally { lock.releaseLock(); }
 }
 // 純文字推播到既有 LINE 目標（同新案通知的對象）
+// ── LINE 異動通知（聚焦版）──
+// 第 1 行＝事件｜門市（手機通知預覽就看得到）；分隔線中間只放「本次更新」；下方才是少量背景資訊。
+const LINE_HEAD_ = { done: '✅ 已處理', doing: '🔧 處理中', pend: '🔔 狀態更新', supp: '📎 待補件' };
+const LINE_BAR_ = '━━━━━━━━━━';
+function lineUpdText_(head, c, chg, mail) {
+  const cut = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) + '…' : s; };
+  const L = [head + '｜' + c.store, c.name + '（' + c.caseNo + '）', LINE_BAR_];
+  (chg || []).forEach(r => L.push('▶ ' + r[0] + '：' + cut(r[1], 400)));
+  L.push(LINE_BAR_);
+  L.push('異常數量：' + (c.qty || '-') + '｜督導：' + (supOf_(c.store) || '-'));
+  if (mail) L.push(mail.emailed ? '✉️ 已 Email 通知門市' : '⚠️ 門市通知信未寄出：' + cut(mail.reason || '原因不明', 80));
+  L.push('管理：' + CONFIG.LINE_LINK);
+  return L.join('\n');
+}
+// 推播並回傳 { ok, reason }；任何錯誤都不影響案件儲存
+function lineUpdPush_(head, c, chg, mail) {
+  try { return pushText_(lineUpdText_(head, c, chg, mail)); }
+  catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
+}
 function pushText_(text) {
   const line = lineCfg_();
-  if (!line.token) return;
+  if (!line.token) return { ok: false, reason: '未設定 LINE 通知' };
   const msgs = [{ type: 'text', text: text }];
   const targets = String(line.to || '').split(',').map(x => x.trim()).filter(Boolean);
   const call = (url, payload) => UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json',
     headers: { Authorization: 'Bearer ' + line.token }, payload: JSON.stringify(payload), muteHttpExceptions: true });
-  if (!targets.length) call('https://api.line.me/v2/bot/message/broadcast', { messages: msgs });
-  else targets.forEach(id => call('https://api.line.me/v2/bot/message/push', { to: id, messages: msgs }));
+  const codes = !targets.length ? [call('https://api.line.me/v2/bot/message/broadcast', { messages: msgs }).getResponseCode()]
+    : targets.map(id => call('https://api.line.me/v2/bot/message/push', { to: id, messages: msgs }).getResponseCode());
+  const ok = codes.every(x => x === 200);
+  return { ok: ok, reason: ok ? '' : 'LINE 回應 ' + codes.join(',') };
 }
 
 // ===== 每日催辦（觸發條件：執行一次 installSuppTrigger 即自動每天早上 9 點跑）=====

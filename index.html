@@ -1270,7 +1270,7 @@ batchApply.addEventListener("click",async()=>{
   refreshAll();
   const bRows=[{ok:1,title:"已更新 "+ok+" 件"}];
   if(fail.length)bRows.push({ok:0,title:"更新失敗 "+fail.length+" 件",sub:fail.join("、")+"\n仍保持勾選，可再按一次重試。"});
-  if(mailOk)bRows.push({ok:1,title:"已寄出 "+mailOk+" 封通知信（狀態或處理方式變更）",sub:"收件人為各門市，副本督導；信箱見各案件的處理歷程。"});
+  if(mailOk)bRows.push({ok:1,title:"已寄出 "+mailOk+" 封通知信（狀態或處理方式變更）",sub:"收件人為各門市，並逐件推播 LINE 群組；信箱見各案件的處理歷程。"});
   if(mailFail.length)bRows.push({ok:0,title:mailFail.length+" 件沒有寄出通知信",sub:mailFail.join("、")});
   NX.done({bad:!ok,title:"批次更新完成",rows:bRows});
 });
@@ -1576,14 +1576,15 @@ var NX=(function(){
 function nxReason(s){s=String(s||'');return /send_mail|權限|permission|authoriz/i.test(s)?'系統寄信權限未開啟，請通知總部':(s||'原因不明');}
 function newCid(){return 'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,10);}
 // 寄信結果 → 彈窗列（寄到哪個信箱、副本給誰；沒寄出就說明原因）
+// LINE 推播結果（管理端異動時，督導與總部人員看 LINE 群組）
+function lineRows(m){
+  if(!m||!m.line)return [];
+  return [m.line.ok?{ok:1,title:"已推播 LINE 群組",sub:"督導與總部人員請看 LINE"}:{ok:0,title:"LINE 群組沒有推播成功",sub:"原因："+nxReason(m.line.reason)}];
+}
 function mailRows(m,what){
   if(!m)return [];
-  if(!m.emailed)return [{ok:0,title:what+"沒有寄出",sub:"原因："+nxReason(m.reason)}];
-  const rows=[{ok:1,title:"已寄"+what+"給"+(m.storeMissing?"督導":"門市"),sub:m.to}];
-  if(m.cc)rows.push({ok:1,title:"已副本給督導",sub:m.cc});
-  if(m.storeMissing)rows.push({ok:0,title:"門店資料表查不到這家門市的 Email",sub:"這封信只寄給督導"});
-  if(m.supMissing)rows.push({ok:0,title:"督導未設定 Email",sub:"沒有副本給督導"});
-  return rows;
+  if(!m.emailed)return [{ok:0,title:what+"沒有寄出",sub:"原因："+nxReason(m.reason)}].concat(lineRows(m));
+  return [{ok:1,title:"已寄"+what+"給門市",sub:m.to}].concat(lineRows(m));
 }
 // 送出後 10 秒內不可再送（倒數顯示在按鈕上）
 let SUBMIT_COOLDOWN=false,SUBMIT_CID="";
@@ -1604,7 +1605,7 @@ async function findSubmitted(cid){
 function mailMsg(m){
   if(!m)return "";
   if(!m.emailed)return "\n⚠ 未寄出通知信："+(m.reason||"");
-  return "\n✉ 已寄信通知："+(m.storeMissing?"督導 ":"門市 ")+m.to+(m.cc?"\n　副本督導 "+m.cc:"")+(m.storeMissing?"\n⚠ 門店資料表查無此門市 Email，僅寄督導":"")+(m.supMissing?"\n⚠ 督導未設定 Email，未副本":"");
+  return "\n✉ 已寄信通知："+"門市 "+m.to;
 }
 function refreshAll(){renderList();updateCasePreview();if(document.getElementById("view-dashboard").classList.contains("active"))renderDash()}
 
@@ -1634,7 +1635,7 @@ function openSuppRequest(idx){
     <div class="ck-grid">${SUPP_ITEMS.map(it=>`<label><input type="checkbox" class="sp_it" value="${it}" ${(cur.items||[]).indexOf(it)>=0?"checked":""}> ${it}</label>`).join("")}</div>
     <label>給門市的說明</label>
     <textarea id="sp_note" placeholder="例：請拍外箱標籤與破損處特寫各一張">${esc(cur.note||"")}</textarea>
-    <div class="pill-note" style="margin-top:10px">送出後案件狀態改為「待補件」，系統會 Email 通知門市（門市Email，副本給負責督導），信中附補件連結。門市隔天還沒補，系統每天早上 9 點自動催辦。</div>
+    <div class="pill-note" style="margin-top:10px">送出後案件狀態改為「待補件」，系統會 Email 通知門市（門市Email），並推播 LINE 群組，信中附補件連結。門市隔天還沒補，系統每天早上 9 點自動催辦。</div>
     <div class="btn-row"><button class="btn" id="sp_send" onclick="sendSuppRequest(${idx})">送出補件通知</button><button class="btn ghost" onclick="openCase(${idx})">返回</button></div>`);
 }
 async function sendSuppRequest(idx){
@@ -1648,7 +1649,7 @@ async function sendSuppRequest(idx){
     if(r.case)Object.assign(c,r.case); else {c.status="supp";}
     save();refreshAll();closeModal();
     const sr=!r.emailed?[{ok:0,title:"補件通知信沒有寄出",sub:"原因："+nxReason(r.reason)}]:[{ok:1,title:"已寄補件通知信給門市",sub:r.to}];
-    if(r.emailed)sr.push(r.cc?{ok:1,title:"已副本給督導",sub:r.cc}:{ok:0,title:"沒有副本給督導",sub:r.ccReason||"找不到督導信箱"});
+    lineRows(r).forEach(x=>sr.push(x));
     NX.done({bad:!r.emailed,title:"已改為待補件",sub:"案號 "+c.caseNo,rows:sr});
   }catch(e){toast("送出失敗："+e.message);sp_send.disabled=false;sp_send.textContent="送出補件通知";}
 }
