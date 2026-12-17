@@ -375,7 +375,7 @@ function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     // LINE webhook 呼叫：帶 events 陣列、沒有我們的 token。擷取 groupId/userId 並回覆到聊天室。
-    if (Array.isArray(body.events)) { handleWebhook_(body.events); return json_({ ok: true }); }
+    if (Array.isArray(body.events)) { forwardBind_(body.events); handleWebhook_(body.events); return json_({ ok: true }); }
     if (body.token !== CONFIG.API_TOKEN) return json_({ ok: false, error: '未授權' });
     // 管理權限動作：需要正確的管理密碼（門市夥伴只能 create / 讀品名主檔）
     const adminActions = ['thumbs', 'requestSupp', 'cancelSupp', 'list', 'update', 'delete', 'pushTest', 'saveLine', 'saveProducts', 'saveStores', 'diagLine', 'capturedIds', 'repairCaseNos', 'setCapture'];
@@ -762,7 +762,7 @@ function pushLine_(obj, media, line) {
   // 新案卡片：欄位固定如下；「LINE 通知設定」的範本文字保留作為手機通知預覽，以及卡片被拒收時的備援內容
   let newFlex = null;
   try {
-    newFlex = flexMsg_(tplText, flexCard_({ head: '🆕 門市物料異常通知', title: (obj.store || '-') + '｜' + (obj.name || '-'),
+    newFlex = flexMsg_(tplText, flexCard_({ head: '🆕 門市物料異常通知', title: (obj.store || '-') + '｜' + (obj.name || '-'), sub: '督導：' + (supOf_(obj.store) || '-'),
       changes: [['異常說明', obj.desc || '-'], ['異常數量', obj.qty || '-']], chgTitle: '異常內容',
       info: [['案件編號', obj.caseNo], ['異常分類', obj.cls || '-'], ['異常料號', obj.mat || '-'], ['製造日期', obj.mfg || '-'], ['有效日期', obj.exp || '-'],
              ['異常日期', obj.date || '-'], ['督導', supOf_(obj.store) || '-'], ['附件', ((media || []).length) + ' 個']],
@@ -771,11 +771,14 @@ function pushLine_(obj, media, line) {
   if (newFlex) {
     const one = (url, payload) => UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json',
       headers: { Authorization: 'Bearer ' + token }, payload: JSON.stringify(payload), muteHttpExceptions: true });
+    const sendAll = msgs => !targets.length ? [one('https://api.line.me/v2/bot/message/broadcast', { messages: msgs })]
+                                            : targets.map(id => one('https://api.line.me/v2/bot/message/push', { to: id, messages: msgs }));
+    let at = null; try { at = targets.length ? mentionMsg_([supOf_(obj.store)], '🆕 新物料異常｜' + (obj.store || '') + '｜' + (obj.name || '')) : null; } catch (e) { at = null; }
     let fr = [];
-    try {
-      fr = !targets.length ? [one('https://api.line.me/v2/bot/message/broadcast', { messages: [newFlex] })]
-                           : targets.map(id => one('https://api.line.me/v2/bot/message/push', { to: id, messages: [newFlex] }));
-    } catch (e) { fr = []; }
+    if (at) { try { fr = sendAll([at, newFlex]); } catch (e) { fr = []; } }
+    if (!(fr.length && fr.some(r => r.getResponseCode() === 200))) {   // 沒有 @，或 @ 版本全部被拒收 → 送不含 @ 的卡片
+      try { fr = sendAll([newFlex]); } catch (e) { fr = []; }
+    }
     if (fr.length && fr.every(r => r.getResponseCode() === 200))
       return { targets: targets.length, broadcast: !targets.length, flex: true, results: fr.map((r, i) => ({ to: targets[i] || '', code: 200, detail: '' })) };
     if (fr.some(r => r.getResponseCode() === 200)) // 部分對象已收到卡片 → 不再整批重送文字，回報實際結果
@@ -1196,6 +1199,7 @@ function flexCard_(opt) {
       { type: 'text', text: flexStr_(opt.title, 120), size: 'lg', weight: 'bold', color: '#FFFFFF', wrap: true, margin: 'xs' }
     ] },
     body: { type: 'box', layout: 'vertical', paddingAll: 'lg', contents: body } };
+  if (opt.sub) bubble.header.contents.push({ type: 'text', text: flexStr_(opt.sub, 60), size: 'xs', color: '#FFFFFF', margin: 'sm' });   // 標題列第三行：督導
   if (opt.link && /^https:\/\/\S+$/.test(String(opt.link)) && String(opt.link).length <= 1000)
     bubble.footer = { type: 'box', layout: 'vertical', contents: [
       { type: 'button', style: 'primary', height: 'sm', color: '#2D5016', action: { type: 'uri', label: flexStr_(opt.linkLabel || '查看案件', 20), uri: String(opt.link) } } ] };
@@ -1219,21 +1223,64 @@ function lineUpdText_(head, c, chg, mail) {
 // 推播並回傳 { ok, reason }；任何錯誤都不影響案件儲存
 function lineUpdPush_(head, c, chg, mail) {
   try {
-    const flex = flexCard_({ head: head, title: c.store + '｜' + c.name, changes: chg || [],
+    const flex = flexCard_({ head: head, title: c.store + '｜' + c.name, sub: '督導：' + (supOf_(c.store) || '-'), changes: chg || [],
       info: [['案件編號', c.caseNo], ['異常數量', c.qty || '-'], ['督導', supOf_(c.store) || '-']],
       note: mail ? { ok: !!mail.emailed, text: mail.emailed ? '✉️ 已 Email 通知門市' + (mail.cc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + (mail.reason || '原因不明') } : null,
       link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' });
-    return pushText_(lineUpdText_(head, c, chg, mail), flex);
+    return pushText_(lineUpdText_(head, c, chg, mail), flex, [supOf_(c.store)]);
   }
   catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
 }
 // 有 flex 就先送卡片；LINE 回非 200（格式被拒收）時自動改送純文字，確保不漏通知
-function pushText_(text, flex) {
-  if (flex) {
-    let r; try { r = pushMsgs_([flexMsg_(text, flex)]); } catch (e) { r = { ok: false }; }
+// sups＝要 @ 的督導姓名陣列（已在修繕系統完成「督導 LINE 綁定」的才會被 @）
+function pushText_(text, flex, sups) {
+  let at = null; try { at = mentionMsg_(sups, text); } catch (e) { at = null; }
+  const tm = { type: 'text', text: text }, variants = [];
+  if (flex) { const fm = flexMsg_(text, flex); if (at) variants.push([at, fm]); variants.push([fm]); }
+  if (at) variants.push([at, tm]);
+  for (let i = 0; i < variants.length; i++) {
+    let r; try { r = pushMsgs_(variants[i]); } catch (e) { r = { ok: false }; }
     if (r && r.ok) return r;
   }
-  return pushMsgs_([{ type: 'text', text: text }]);
+  return pushMsgs_([tm]);
+}
+// ── 督導 LINE 綁定：ID 存在修繕系統，這裡每 10 分鐘讀一次；督導在群組傳「綁定 名字」時轉交修繕系統受理 ──
+function repairPeer_() { return PEER_SYSTEMS.filter(p => p.name === '修繕進度系統')[0]; }
+function supLineIds_() {
+  const cache = CacheService.getScriptCache();
+  try { const c = cache.get('SUP_LINE_IDS'); if (c) return JSON.parse(c); } catch (e) {}
+  let ids = {};
+  try {
+    const repair = repairPeer_();
+    if (repair) {
+      const res = UrlFetchApp.fetch(repair.url, { method: 'post', contentType: 'application/json',
+        payload: JSON.stringify(Object.assign({ action: 'supLineIds' }, repair.auth)), muteHttpExceptions: true });
+      const j = JSON.parse(res.getContentText());
+      if (j.ok && j.ids) ids = j.ids;
+    }
+  } catch (e) {}
+  try { cache.put('SUP_LINE_IDS', JSON.stringify(ids), 600); } catch (e) {}
+  return ids;
+}
+function mentionMsg_(sups, headline) {
+  const ids = supLineIds_(), sub = {}, tags = [], seen = {};
+  (sups || []).forEach(s => {
+    const id = ids[s];
+    if (!id || seen[id] || tags.length >= 10) return;
+    seen[id] = 1; const k = 's' + tags.length;
+    sub[k] = { type: 'mention', mentionee: { type: 'user', userId: id } };
+    tags.push('{' + k + '}');
+  });
+  if (!tags.length) return null;
+  return { type: 'textV2', text: tags.join(' ') + ' ' + String(headline || '').split('\n')[0].replace(/[{}]/g, '').slice(0, 120), substitution: sub };
+}
+function forwardBind_(events) {
+  try {
+    const evs = (events || []).filter(ev => ev && ev.type === 'message' && ev.message && ev.message.type === 'text' && /^\s*綁定/.test(String(ev.message.text || '')));
+    const repair = repairPeer_();
+    if (!evs.length || !repair) return;
+    UrlFetchApp.fetch(repair.url, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ events: evs }), muteHttpExceptions: true });
+  } catch (e) {}
 }
 function pushMsgs_(msgs) {
   const line = lineCfg_();
@@ -1275,7 +1322,7 @@ function dailySuppReminder() {
     blocks: due.slice(0, 12).map(d => ({ title: d.c.store + '｜' + d.c.name,
       main: '需補：' + ((d.c.supp.items || []).join('、') || '見總部說明'), sub: '已等 ' + d.days + ' 天｜第 ' + d.n + ' 次催辦｜督導：' + (supOf_(d.c.store) || '-') + '｜' + d.c.caseNo })),
     note: { ok: false, text: (due.length > 12 ? '（另有 ' + (due.length - 12) + ' 件未列出）' : '') + '請督導協助提醒門市補件' }, link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' });
-  let pr; try { pr = pushText_(L.join('\n'), rFlex); } catch (e) { pr = { ok: false, reason: String(e && e.message || e) }; }
+  let pr; try { pr = pushText_(L.join('\n'), rFlex, due.map(d => supOf_(d.c.store))); } catch (e) { pr = { ok: false, reason: String(e && e.message || e) }; }
   if (!pr || !pr.ok) { Logger.log('催辦 LINE 推播失敗：' + (pr && pr.reason)); return 0; }   // 沒推成功就不記錄，隔天會再試
   due.forEach(d => {
     setField_(sh, d.row, 'supp', JSON.stringify(Object.assign({}, d.c.supp, { remindAt: new Date().toISOString(), remindCount: d.n })));
