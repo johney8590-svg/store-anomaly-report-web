@@ -931,7 +931,7 @@ function esc_(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').repl
 function sendSuppMail_(c, supp, isRemind) {
   const to = storeEmail_(c.store);
   if (!to) return { emailed: false, reason: '門店資料表找不到「' + c.store + '」的門市Email' };
-  // 2026-12-17：只寄門市，不副本督導（督導看 LINE 群組）
+  const cc = supEmailOf_(supOf_(c.store));   // 補件：寄門市、副本該門市督導（方便督導追蹤）
   const link = suppLink_(c, supp.token);
   const subject = (isRemind ? '【催辦｜請盡速補件】' : '【需補件】') + c.store + '｜' + c.name + '（' + c.caseNo + '）';
   const items = (supp.items || []).join('、') || '-';
@@ -951,8 +951,9 @@ function sendSuppMail_(c, supp, isRemind) {
   const text = c.store + ' 夥伴您好：\n\n' + (isRemind ? '以下案件仍待補件，請盡速完成。' : '總部需要門市補充以下案件資料。') + '\n\n' +
     rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n前往補件：' + link;
   const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
+  if (cc && cc.toLowerCase() !== to.toLowerCase()) opt.cc = cc;
   MailApp.sendEmail(opt);
-  return { emailed: true, to: to, cc: '' };
+  return { emailed: true, to: to, cc: opt.cc || '' };
 }
 // ===== 狀態變更通知信（只寄門市）=====
 // 收件：門店資料表「門市Email」。2026-12-17 起不副本督導（督導與總部人員看 LINE 群組）。
@@ -997,8 +998,11 @@ function sendStatusMail_(c, oldStatus, opt0) {
   const text = c.store + ' 夥伴您好：\n\n' + lead + '\n\n' + updBoxText_(chg) +
     rows.map(r => r[0] + '：' + r[1]).join('\n') + '\n\n查看案件進度（我的案件）：' + link;
   const opt = { to: to, subject: subject, body: text, htmlBody: h, name: 'UG 物料異常回報系統' };
+  // 例外：補件相關信件（補件完成、取消補件）副本督導
+  const supCc = opt0.ccSup ? supEmailOf_(supOf_(c.store)) : '';
+  if (supCc && supCc.toLowerCase() !== to.toLowerCase()) opt.cc = supCc;
   MailApp.sendEmail(opt);
-  return { emailed: true, to: to, cc: '' };
+  return { emailed: true, to: to, cc: opt.cc || '' };
 }
 // 寄信並回傳結果 { emailed, to, cc, reason, note }；note 寫進處理歷程，其餘給前端顯示
 function statusMail_(c, oldStatus, opt0) {
@@ -1006,7 +1010,7 @@ function statusMail_(c, oldStatus, opt0) {
   try { r = sendStatusMail_(c, oldStatus, opt0); }
   catch (e) { r = { emailed: false, reason: '寄送失敗：' + String(e && e.message || e) }; }
   r.note = !r.emailed ? '未寄出通知信：' + r.reason
-    : '已 Email 通知門市：' + r.to;
+    : '已 Email 通知門市：' + r.to + (r.cc ? '（副本督導 ' + r.cc + '）' : '');
   return r;
 }
 function fmtTw_(iso) { try { return Utilities.formatDate(new Date(iso), 'Asia/Taipei', 'MM/dd HH:mm'); } catch (e) { return String(iso || ''); } }
@@ -1044,7 +1048,7 @@ function cancelSupp_(body) {
   setField_(sh, f.row, 'supp', JSON.stringify(supp));
   setField_(sh, f.row, 'status', back);
   const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
-  const mail = statusMail_(after, 'supp', { changes: [['狀態', '待補件 → ' + statusName_(back) + '（總部已取消補件要求，不需要再補件）']] });
+  const mail = statusMail_(after, 'supp', { ccSup: true, changes: [['狀態', '待補件 → ' + statusName_(back) + '（總部已取消補件要求，不需要再補件）']] });
   mail.line = lineUpdPush_('↩️ 取消補件要求', after, [['狀態', '待補件 → ' + statusName_(back) + '（不需要再補件）']], mail);
   addHistory_(sh, f.row, c.history, '取消補件要求', mail.note);
   return { caseNo: c.caseNo, status: back, mail: mail, case: rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]) };
@@ -1109,7 +1113,7 @@ function suppSubmit_(body) {
     // Email 只寄門市（留有補件完成的紀錄）；督導與總部人員看 LINE 群組
     const after = rowToObj_(sh.getRange(f.row, 1, 1, HEADERS.length).getValues()[0]);
     const suppChg = [['門市補件內容', changed.join('；') || '-'], ['狀態', '待補件 → ' + statusName_(SUPP.AFTER_STATUS)]];
-    const mail = statusMail_(after, 'supp', { tag: '已收到補件', lead: '已收到貴門市的補件資料，總部將繼續處理：', changes: suppChg });
+    const mail = statusMail_(after, 'supp', { ccSup: true, tag: '已收到補件', lead: '已收到貴門市的補件資料，總部將繼續處理：', changes: suppChg });
     mail.line = lineUpdPush_('📎 門市已補件', after, suppChg, mail);
     return { ok: true, caseNo: c.caseNo, status: SUPP.AFTER_STATUS, mail: mail };
   } finally { lock.releaseLock(); }
@@ -1125,7 +1129,7 @@ function lineUpdText_(head, c, chg, mail) {
   (chg || []).forEach(r => L.push('▶ ' + r[0] + '：' + cut(r[1], 400)));
   L.push(LINE_BAR_);
   L.push('異常數量：' + (c.qty || '-') + '｜督導：' + (supOf_(c.store) || '-'));
-  if (mail) L.push(mail.emailed ? '✉️ 已 Email 通知門市' : '⚠️ 門市通知信未寄出：' + cut(mail.reason || '原因不明', 80));
+  if (mail) L.push(mail.emailed ? '✉️ 已 Email 通知門市' + (mail.cc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + cut(mail.reason || '原因不明', 80));
   L.push('管理：' + CONFIG.LINE_LINK);
   return L.join('\n');
 }
