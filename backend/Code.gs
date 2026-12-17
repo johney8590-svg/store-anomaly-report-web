@@ -375,7 +375,7 @@ function doPost(e) {
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     // LINE webhook 呼叫：帶 events 陣列、沒有我們的 token。擷取 groupId/userId 並回覆到聊天室。
-    if (Array.isArray(body.events)) { forwardBind_(body.events); handleWebhook_(body.events); return json_({ ok: true }); }
+    if (Array.isArray(body.events)) { handleWebhook_(body.events); return json_({ ok: true }); }
     if (body.token !== CONFIG.API_TOKEN) return json_({ ok: false, error: '未授權' });
     // 管理權限動作：需要正確的管理密碼（門市夥伴只能 create / 讀品名主檔）
     const adminActions = ['thumbs', 'requestSupp', 'cancelSupp', 'list', 'update', 'delete', 'pushTest', 'saveLine', 'saveProducts', 'saveStores', 'diagLine', 'capturedIds', 'repairCaseNos', 'setCapture'];
@@ -1232,7 +1232,7 @@ function lineUpdPush_(head, c, chg, mail) {
   catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
 }
 // 有 flex 就先送卡片；LINE 回非 200（格式被拒收）時自動改送純文字，確保不漏通知
-// sups＝要 @ 的督導姓名陣列（已在修繕系統完成「督導 LINE 綁定」的才會被 @）
+// sups＝要 @ 的督導姓名陣列（已在營運工作台綁定 LINE 的才會被 @）
 function pushText_(text, flex, sups) {
   let at = null; try { at = mentionMsg_(sups, text); } catch (e) { at = null; }
   const tm = { type: 'text', text: text }, variants = [];
@@ -1244,7 +1244,7 @@ function pushText_(text, flex, sups) {
   }
   return pushMsgs_([tm]);
 }
-// ── 督導 LINE 綁定：ID 存在修繕系統，這裡每 10 分鐘讀一次；督導在群組傳「綁定 名字」時轉交修繕系統受理 ──
+// ── 督導 LINE 對照：在營運工作台綁定、同步到修繕系統；這裡每 10 分鐘向修繕系統讀一次 ──
 function repairPeer_() { return PEER_SYSTEMS.filter(p => p.name === '修繕進度系統')[0]; }
 function supLineIds_() {
   const cache = CacheService.getScriptCache();
@@ -1274,14 +1274,7 @@ function mentionMsg_(sups, headline) {
   if (!tags.length) return null;
   return { type: 'textV2', text: tags.join(' ') + ' ' + String(headline || '').split('\n')[0].replace(/[{}]/g, '').slice(0, 120), substitution: sub };
 }
-function forwardBind_(events) {
-  try {
-    const evs = (events || []).filter(ev => ev && ev.type === 'message' && ev.message && ev.message.type === 'text' && /^\s*綁定/.test(String(ev.message.text || '')));
-    const repair = repairPeer_();
-    if (!evs.length || !repair) return;
-    UrlFetchApp.fetch(repair.url, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ events: evs }), muteHttpExceptions: true });
-  } catch (e) {}
-}
+
 function pushMsgs_(msgs) {
   const line = lineCfg_();
   if (!line.token) return { ok: false, reason: '未設定 LINE 通知' };
