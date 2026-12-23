@@ -737,7 +737,7 @@ function saveLine_(body) {
 // 依範本組訊息：把 {caseNo} 等代入欄位換成案件值。空值會代成空字串（製造/有效日期沒填即留空）。
 function buildLineMsg_(obj, line) {
   const tpl  = (line && line.template) || CONFIG.LINE_TEMPLATE;
-  const link = CONFIG.LINE_LINK;   // {link} 固定＝管理入口(admin.html)，不受前台儲存值覆蓋
+  const link = caseLink_(obj);   // {link} 固定＝管理入口(admin.html)並直接打開該案件，不受前台儲存值覆蓋
   const map = {
     '{caseNo}': obj.caseNo || '', '{name}': obj.name || '', '{qty}': obj.qty || '',
     '{mat}':    obj.mat    || '', '{mfg}':  obj.mfg  || '', '{exp}': obj.exp || '',
@@ -766,7 +766,7 @@ function pushLine_(obj, media, line) {
       changes: [['異常說明', obj.desc || '-'], ['異常數量', obj.qty || '-']], chgTitle: '異常內容',
       info: [['案件編號', obj.caseNo], ['異常分類', obj.cls || '-'], ['異常料號', obj.mat || '-'], ['製造日期', obj.mfg || '-'], ['有效日期', obj.exp || '-'],
              ['異常日期', obj.date || '-'], ['督導', supOf_(obj.store) || '-'], ['附件', ((media || []).length) + ' 個']],
-      link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' }));
+      link: caseLink_(obj), linkLabel: '查看案件' }));
   } catch (e) { newFlex = null; }
   if (newFlex) {
     const one = (url, payload) => UrlFetchApp.fetch(url, { method: 'post', contentType: 'application/json',
@@ -879,6 +879,11 @@ function findCase_(sh, caseNo) {
   throw new Error('找不到案件：' + caseNo);
 }
 function setField_(sh, row, f, v) { sh.getRange(row, HEADERS.indexOf(f) + 1).setValue(v); }
+// 管理端深連結：LINE 卡片／通知點了直接打開該案件（admin.html?case=案號）
+function caseLink_(c) {
+  const base = CONFIG.LINE_LINK, no = c && c.caseNo;
+  return no ? base + (base.indexOf('?') >= 0 ? '&' : '?') + 'case=' + encodeURIComponent(no) : base;
+}
 // 門市端「我的案件」深連結：打開就選好門市、帶入案號（門市前台，不含任何管理入口）
 function mineLink_(c) {
   return siteUrl_() + '?tab=mine&store=' + encodeURIComponent(c.store || '') + '&no=' + encodeURIComponent(c.caseNo || '');
@@ -1217,7 +1222,7 @@ function lineUpdText_(head, c, chg, mail) {
   L.push(LINE_BAR_);
   L.push('異常數量：' + (c.qty || '-') + '｜督導：' + (supOf_(c.store) || '-'));
   if (mail) L.push(mail.emailed ? '✉️ 已 Email 通知門市' + (mail.cc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + cut(mail.reason || '原因不明', 80));
-  L.push('管理：' + CONFIG.LINE_LINK);
+  L.push('查看案件：' + caseLink_(c));
   return L.join('\n');
 }
 // ── 批次更新：LINE 合併成一則 ──
@@ -1265,7 +1270,7 @@ function lineUpdPush_(head, c, chg, mail) {
     const flex = flexCard_({ head: head, title: c.store + '｜' + c.name, sub: '督導：' + (supOf_(c.store) || '-'), changes: chg || [],
       info: [['案件編號', c.caseNo], ['異常數量', c.qty || '-'], ['督導', supOf_(c.store) || '-']],
       note: mail ? { ok: !!mail.emailed, text: mail.emailed ? '✉️ 已 Email 通知門市' + (mail.cc ? '（副本督導）' : '') : '⚠️ 門市通知信未寄出：' + (mail.reason || '原因不明') } : null,
-      link: CONFIG.LINE_LINK, linkLabel: '開啟管理後台' });
+      link: caseLink_(c), linkLabel: '查看案件' });
     return pushText_(lineUpdText_(head, c, chg, mail), flex, [supOf_(c.store)]);
   }
   catch (e) { return { ok: false, reason: String(e && e.message || e) }; }

@@ -505,7 +505,18 @@ async function syncFromCloud(){
   try{
     cases=await api("list");
     save();refreshAll();
+    openPendingCase();
   }catch(e){console.warn("雲端同步失敗，改用本機快取",e);toast("⚠ 雲端連線失敗，顯示本機資料");}
+}
+
+/* LINE 通知連結 admin.html?case=案號 → 進管理後台後直接打開該案件 */
+let PENDING_CASE=new URLSearchParams(location.search).get("case")||"";
+function openPendingCase(){
+  if(!PENDING_CASE||role!=="admin")return;
+  const no=PENDING_CASE; PENDING_CASE="";
+  const idx=cases.findIndex(c=>String(c.caseNo)===String(no));
+  if(idx<0){toast("找不到案件 "+no);return;}
+  openCase(idx);
 }
 
 /* ====== 初始化下拉 ====== */
